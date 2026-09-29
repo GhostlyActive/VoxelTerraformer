@@ -92,7 +92,7 @@ public static class ChunkMesher
                 if (!refinements.TryGetValue(index, out byte[]? field)) continue;
 
                 EmitRefinedBlock(builder, in grid, refinements, x, y, z, field,
-                    TerrainColors.ForBlock(id, worldX + x, worldY + y, worldZ + z), EmissiveOf(id));
+                    TerrainColors.ForBlock(id, worldX + x, worldY + y, worldZ + z), EmissiveOf(id), directionalShade);
             }
 
         // The mask holds one slice: the two axes across it are two of {Size, Size, Height}
@@ -372,7 +372,8 @@ public static class ChunkMesher
         int x, int y, int z,
         byte[] field,
         Color albedo,
-        byte emissive)
+        byte emissive,
+        bool directionalShade)
     {
         for (int sz = 0; sz < SubVoxels.Divisions; sz++)
         for (int sy = 0; sy < SubVoxels.Divisions; sy++)
@@ -419,7 +420,7 @@ public static class ChunkMesher
 
                 if (occluded) continue;
 
-                EmitSubFace(builder, in face, x, y, z, sx, sy, sz, albedo, emissive);
+                EmitSubFace(builder, in face, x, y, z, sx, sy, sz, albedo, emissive, directionalShade);
             }
         }
     }
@@ -430,7 +431,8 @@ public static class ChunkMesher
         int x, int y, int z,
         int sx, int sy, int sz,
         Color albedo,
-        byte emissive)
+        byte emissive,
+        bool directionalShade)
     {
         const float cell = SubVoxels.CellSize;
         float originX = x + sx * cell;
@@ -438,7 +440,7 @@ public static class ChunkMesher
         float originZ = z + sz * cell;
 
         // No sub-voxel AO here; darkened a little so hollows do not read as flat and bright
-        float light = face.Shade * 0.92f;
+        float light = (directionalShade ? face.Shade : 1f) * 0.92f;
         byte r = (byte)(albedo.R * light);
         byte g = (byte)(albedo.G * light);
         byte b = (byte)(albedo.B * light);

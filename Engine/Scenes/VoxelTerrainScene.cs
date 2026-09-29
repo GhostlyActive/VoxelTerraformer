@@ -102,6 +102,9 @@ public sealed class VoxelTerrainScene : IDisposable
     private readonly List<PointLight> _visibleLights = new();
     private readonly int _maxViewDistance;
 
+    private readonly List<VoxelBody> _bodies = new();
+    private readonly VoxelBodyRenderer _bodyRenderer = new();
+
     /// <summary>A light that travels with the camera: a lantern, a headlamp. Null for none.</summary>
     public PointLight? HeadLight { get; set; }
 
@@ -159,6 +162,9 @@ public sealed class VoxelTerrainScene : IDisposable
     /// <summary>Raised when the mode changes, with the old and the new one</summary>
     public event Action<TerrainMode, TerrainMode>? ModeChanged;
 
+    /// <summary>Free voxel bodies standing in the world: lit like it, meshed in its mode and solid to the player</summary>
+    public IReadOnlyList<VoxelBody> Bodies => _bodies;
+
     /// <summary>The three voxel modes; switching remeshes the world but never touches its data</summary>
     public TerrainMode Mode
     {
@@ -171,6 +177,7 @@ public sealed class VoxelTerrainScene : IDisposable
             _mode = value;
             World.Mode = value;
             World.CancelStroke();
+            _bodyRenderer.Mode = value;
 
             bool remeshes = (value == TerrainMode.Smooth) != Meshes.SmoothRendering;
             Meshes.SetSmoothRendering(value == TerrainMode.Smooth);
@@ -206,7 +213,7 @@ public sealed class VoxelTerrainScene : IDisposable
         Storage = options.Storage ?? context.OpenStorage(options.SaveSlot, options.WorldHeight);
         World = new VoxelWorld(Storage, options.Generator, Math.Min(_engine.ViewDistanceChunks, _maxViewDistance), options.WorldHeight) { BuildMaterial = options.BuildMaterial };
         TerrainColors.WorldHeight = options.WorldHeight;
-        Player = new PlayerController(options.Spawn, _engine, _settings) { JetpackEnabled = options.Jetpack };
+        Player = new PlayerController(options.Spawn, _engine, _settings) { JetpackEnabled = options.Jetpack, ExtraSolid = BodiesOverlap };
 
         // The mesh manager listens for chunks becoming meshable, so it has to exist before the
         // first chunk does
@@ -323,6 +330,66 @@ public sealed class VoxelTerrainScene : IDisposable
     /// <summary>Next voxel mode (Blocks → Sculpt → Smooth → Blocks)</summary>
     public void CycleMode() => Mode = (TerrainMode)(((int)Mode + 1) % 3);
 
+    /// <summary>Put a body into the world; it is meshed right away, so it never pops in a frame late</summary>
+    public void AddBody(VoxelBody body)
+    {
+        _bodies.Add(body);
+        _bodyRenderer.Prewarm(body);
+    }
+
+    /// <summary>Take a body out of the world, or let go of one that was only prepared, and free its meshes</summary>
+    public void RemoveBody(VoxelBody body)
+    {
+        _bodies.Remove(body);
+        _bodyRenderer.Remove(body);
+    }
+
+    /// <summary>
+    /// Mesh bodies that are not in the world yet, on worker threads: call it each frame until it
+    /// returns true, and leave the bodies alone until then. <see cref="AddBody"/> then has
+    /// nothing left to do.
+    /// </summary>
+    public bool PrepareBodies(IReadOnlyList<VoxelBody> bodies)
+    {
+        bool ready = true;
+        foreach (VoxelBody body in bodies)
+            ready &= _bodyRenderer.Prepare(body);
+
+        return ready;
+    }
+
+    /// <summary>
+    /// Render bodies that are not in the world, alone against this scene's sky and in its light,
+    /// as <paramref name="camera"/> sees them: a picture of exactly those bodies. Call it outside
+    /// the frame's drawing, from Update, once <see cref="PrepareBodies"/> said they are meshed.
+    /// </summary>
+    public void RenderBodies(RenderTexture2D target, Camera3D camera, IReadOnlyList<VoxelBody> bodies)
+    {
+        Raylib.BeginTextureMode(target);
+        Raylib.ClearBackground(DayNight.SkyZenithColor);
+        Raylib.DrawRectangleGradientV(0, 0, target.Texture.Width, target.Texture.Height, DayNight.SkyZenithColor, DayNight.SkyColor);
+
+        Raylib.BeginMode3D(camera);
+        _shader.SetFrame(DayNight, camera.Position);
+        _shader.SetWave(Vector3.Zero, 1e9f, 1f, 0f, Vector3.One);
+        _shader.SetGrid(SubVoxels.CellSize, 0f);
+
+        foreach (VoxelBody body in bodies)
+            _bodyRenderer.Draw(body, _shader);
+
+        Raylib.EndMode3D();
+        Raylib.EndTextureMode();
+    }
+
+    /// <summary>Does any body reach into a world-space box?</summary>
+    public bool BodiesOverlap(BoundingBox box)
+    {
+        foreach (VoxelBody body in _bodies)
+            if (body.OverlapsBox(box)) return true;
+
+        return false;
+    }
+
     /// <summary>Shake the camera briefly, for instance after a nearby impact</summary>
     public void Shake(float strength) => _shake = MathF.Max(_shake, strength);
 
@@ -349,6 +416,7 @@ public sealed class VoxelTerrainScene : IDisposable
     public void Update(float dt)
     {
         ElapsedTime += dt;
+        _bodyRenderer.BeginFrame(); // the meshing budget covers the game's preparing and the drawing alike
 
         if (AllowPlayerControl) Camera = Player.Update(World, dt); else Camera = Player.CameraOnly();
         UpdateJetpackExhaust(dt);
@@ -534,6 +602,18 @@ public sealed class VoxelTerrainScene : IDisposable
             Camera, Raylib.GetScreenWidth() / (float)Raylib.GetScreenHeight());
         Meshes.Draw(_shader.Shader, frustum, Camera.Position, fogEnd + Chunk.Size);
 
+        if (_bodies.Count > 0)
+        {
+            // The Sculpt grid is laid out along the world's axes, which a turned body does not share
+            _shader.SetGrid(SubVoxels.CellSize, 0f);
+            foreach (VoxelBody body in _bodies)
+            {
+                var reach = new Vector3(body.BoundingRadius);
+                if (frustum.Intersects(body.Position - reach, body.Position + reach))
+                    _bodyRenderer.Draw(body, _shader);
+            }
+        }
+
         // The block outline and the brush sphere are an aiming aid, not part of the world: they
         // go with the rest of the readouts when the player asks for a clean view
         if (_engine.ShowHud) World.DrawHover();
@@ -596,6 +676,7 @@ public sealed class VoxelTerrainScene : IDisposable
         _tuningSections.Clear();
 
         Meshes.Dispose();
+        _bodyRenderer.Dispose();
         World.Dispose();
         _clouds?.Dispose();
         _shader.Unload();

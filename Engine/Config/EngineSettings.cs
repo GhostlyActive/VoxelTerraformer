@@ -44,4 +44,19 @@ public sealed class EngineSettings
 
     /// <summary>Frames per second written to the video, independent of what the game runs at</summary>
     public int RecordingFps { get; set; } = 60;
+
+    /// <summary>Tilt-shift: a sharp band across the frame with blur above and below, so the world looks like a miniature</summary>
+    public bool TiltShift { get; set; }
+
+    /// <summary>Centre of the sharp band, 0 at the top of the frame and 1 at the bottom</summary>
+    public float TiltShiftFocus { get; set; } = 0.55f;
+
+    /// <summary>Height of the sharp band as a share of the frame</summary>
+    public float TiltShiftBand { get; set; } = 0.2f;
+
+    /// <summary>How strong the blur gets away from the band; 1 is about 1 % of the frame height</summary>
+    public float TiltShiftBlur { get; set; } = 1f;
+
+    /// <summary>Colour saturation while tilt-shift is on; miniatures read more colourful than life</summary>
+    public float TiltShiftSaturation { get; set; } = 1.25f;
 }

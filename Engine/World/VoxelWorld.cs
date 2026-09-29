@@ -6,7 +6,7 @@ using VoxelEngine.Rendering;
 
 namespace VoxelEngine.World;
 
-public class VoxelWorld : IDisposable
+public partial class VoxelWorld : IDisposable
 {
     /// <summary>Height a world gets when none is asked for</summary>
     public const int DefaultHeight = 256;

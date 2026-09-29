@@ -84,4 +84,5 @@ way; a game can ship files under those names too.
 | `RocketStorm` | `launch`, `explosion`, `hit`, `flak`, `shotdown` |
 | `SolarSystem` | `shot`, `impact`, `bump`, `detonate`, `entry` |
 | `CaveDive` | `crystal` |
+| `InstantCamera` | `shutter`, `place` |
 | `FreeWalk` | — |

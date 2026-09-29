@@ -96,9 +96,28 @@ public class PlayerController
     /// <summary>True in the frames the jetpack is firing, for exhaust and sound</summary>
     public bool JetpackBurning { get; private set; }
 
-    public BoundingBox Bounds => new(
-        new Vector3(Position.X - HalfWidth, Position.Y, Position.Z - HalfWidth),
-        new Vector3(Position.X + HalfWidth, Position.Y + Height, Position.Z + HalfWidth));
+    /// <summary>
+    /// Solid things outside the voxel world, such as free voxel bodies: true when something
+    /// reaches into the box. The player stops short of them on every axis, after the world's own
+    /// collision; a player already caught inside one is let out rather than pinned.
+    /// </summary>
+    public Func<BoundingBox, bool>? ExtraSolid { get; set; }
+
+    public BoundingBox Bounds => BoxAt(Position);
+
+    private static BoundingBox BoxAt(Vector3 feet) => new(
+        new Vector3(feet.X - HalfWidth, feet.Y, feet.Z - HalfWidth),
+        new Vector3(feet.X + HalfWidth, feet.Y + Height, feet.Z + HalfWidth));
+
+    /// <summary>
+    /// Height the player walks up without jumping: a slope, a sub-voxel ledge, the seam between
+    /// two surfaces. Walking down, the ground holds the feet by up to <see cref="GroundSnap"/>, so
+    /// a slope is walked rather than hopped. 0 keeps every step a jump and the old feel.
+    /// </summary>
+    public float StepHeight { get; set; }
+
+    /// <summary>How far the ground pulls a walking player down, at most <see cref="StepHeight"/></summary>
+    private const float GroundSnap = 0.3f;
 
     /// <summary>Moves the player outright, for instance after loading a save</summary>
     public void Teleport(Vector3 position)
@@ -298,24 +317,150 @@ public class PlayerController
 
     private void MoveAndCollide(VoxelWorld world, float dt)
     {
+        // Climbing and following the ground belong to a player who stood on something last
+        // frame; a jump has already cleared this before we get here
+        bool supported = _grounded && StepHeight > 0f;
         _grounded = false;
 
-        // X
-        Position.X += _velocity.X * dt;
-        ResolveCollisions(world, ref Position, ref _velocity, axis: 0);
-
-        // Z
-        Position.Z += _velocity.Z * dt;
-        ResolveCollisions(world, ref Position, ref _velocity, axis: 2);
+        MoveAcross(world, axis: 0, dt, supported);
+        MoveAcross(world, axis: 2, dt, supported);
 
         // Y
+        float before = Position.Y;
         Position.Y += _velocity.Y * dt;
         float oldVy = _velocity.Y;
         ResolveCollisions(world, ref Position, ref _velocity, axis: 1);
+        StopAtExtraSolid(ref Position.Y, before, ref _velocity.Y);
 
         // grounded if we collided while moving down
         if (oldVy < 0f && _velocity.Y == 0f)
             _grounded = true;
+        else if (supported && oldVy <= 0f)
+            SnapToGround(world);
+    }
+
+    /// <summary>One horizontal axis (0 = x, 2 = z): move, collide, and step up onto what stopped the move if it is low enough</summary>
+    private void MoveAcross(VoxelWorld world, int axis, float dt, bool supported)
+    {
+        ref float coordinate = ref (axis == 0 ? ref Position.X : ref Position.Z);
+        ref float velocity = ref (axis == 0 ? ref _velocity.X : ref _velocity.Z);
+
+        float before = coordinate;
+        float speed = velocity;
+        float wanted = before + speed * dt;
+
+        coordinate = wanted;
+        ResolveCollisions(world, ref Position, ref _velocity, axis);
+        StopAtExtraSolid(ref coordinate, before, ref velocity);
+
+        if (!supported || MathF.Abs(coordinate - wanted) < 1e-4f) return;
+
+        Vector3 target = Position;
+        if (axis == 0) target.X = wanted;
+        else target.Z = wanted;
+
+        // Room overhead for the lift, and the destination clear at the full step height
+        if (Blocked(world, Position + Vector3.UnitY * StepHeight)) return;
+        if (Blocked(world, target + Vector3.UnitY * StepHeight)) return;
+
+        // The least lift that clears it, so a slope is climbed at its own incline instead of in hops
+        float low = 0f;
+        float high = StepHeight;
+        for (int i = 0; i < 8; i++)
+        {
+            float lift = (low + high) * 0.5f;
+            if (Blocked(world, target + Vector3.UnitY * lift)) low = lift;
+            else high = lift;
+        }
+
+        Position = target + Vector3.UnitY * high;
+        velocity = speed;
+    }
+
+    /// <summary>Walking down a slope or off a low ledge: keep the feet on the ground instead of falling in hops</summary>
+    private void SnapToGround(VoxelWorld world)
+    {
+        float reach = MathF.Min(StepHeight, GroundSnap);
+        if (!Blocked(world, Position - Vector3.UnitY * reach)) return; // nothing that close below: a real drop
+
+        float free = 0f;
+        float blocked = reach;
+        for (int i = 0; i < 8; i++)
+        {
+            float drop = (free + blocked) * 0.5f;
+            if (Blocked(world, Position - Vector3.UnitY * drop)) blocked = drop;
+            else free = drop;
+        }
+
+        Position.Y -= free;
+        _velocity.Y = 0f;
+        _grounded = true;
+    }
+
+    /// <summary>Would the player's box at <paramref name="feet"/> reach into the world or into anything <see cref="ExtraSolid"/> knows?</summary>
+    private bool Blocked(VoxelWorld world, Vector3 feet)
+        => OverlapsWorld(world, feet) || (ExtraSolid?.Invoke(BoxAt(feet)) ?? false);
+
+    private static bool OverlapsWorld(VoxelWorld world, Vector3 feet)
+    {
+        for (int x = (int)MathF.Floor(feet.X - HalfWidth); x <= (int)MathF.Floor(feet.X + HalfWidth); x++)
+        for (int y = (int)MathF.Floor(feet.Y); y <= (int)MathF.Floor(feet.Y + Height); y++)
+        for (int z = (int)MathF.Floor(feet.Z - HalfWidth); z <= (int)MathF.Floor(feet.Z + HalfWidth); z++)
+        {
+            if (!BlockRegistry.IsSolid(world.GetBlock(x, y, z))) continue;
+
+            if (!world.TryGetRefinement(x, y, z, out byte[] field))
+            {
+                if (Touches(in feet, x, y, z, 1f)) return true;
+                continue;
+            }
+
+            const float cell = SubVoxels.CellSize;
+            for (int sz = 0; sz < SubVoxels.Divisions; sz++)
+            for (int sy = 0; sy < SubVoxels.Divisions; sy++)
+            for (int sx = 0; sx < SubVoxels.Divisions; sx++)
+                if (SubVoxels.IsSolid(field, sx, sy, sz) && Touches(in feet, x + sx * cell, y + sy * cell, z + sz * cell, cell))
+                    return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Does the player's box at <paramref name="feet"/> overlap a solid cube? Touching faces do not count.</summary>
+    private static bool Touches(in Vector3 feet, float minX, float minY, float minZ, float size)
+        => feet.X + HalfWidth > minX && feet.X - HalfWidth < minX + size &&
+           feet.Y + Height > minY && feet.Y < minY + size &&
+           feet.Z + HalfWidth > minZ && feet.Z - HalfWidth < minZ + size;
+
+    /// <summary>
+    /// Pulls one coordinate back from <paramref name="coordinate"/> towards <paramref name="from"/>
+    /// until <see cref="ExtraSolid"/> is clear, by halving the step: the shapes behind it are not
+    /// boxes on a grid, so there is no face to snap to.
+    /// </summary>
+    private void StopAtExtraSolid(ref float coordinate, float from, ref float velocity)
+    {
+        if (ExtraSolid == null || coordinate == from) return;
+        if (!ExtraSolid(Bounds)) return;
+
+        float to = coordinate;
+        coordinate = from;
+        if (ExtraSolid(Bounds))
+        {
+            coordinate = to;
+            return;
+        }
+
+        float free = from;
+        float blocked = to;
+        for (int i = 0; i < 8; i++)
+        {
+            coordinate = (free + blocked) * 0.5f;
+            if (ExtraSolid(Bounds)) blocked = coordinate;
+            else free = coordinate;
+        }
+
+        coordinate = free;
+        velocity = 0f;
     }
 
     /// <summary>
@@ -393,10 +538,7 @@ public class PlayerController
         float bMaxY = bMinY + size;
         float bMaxZ = bMinZ + size;
 
-        if (pos.X + HalfWidth <= bMinX || pos.X - HalfWidth >= bMaxX ||
-            pos.Y + Height <= bMinY || pos.Y >= bMaxY ||
-            pos.Z + HalfWidth <= bMinZ || pos.Z - HalfWidth >= bMaxZ)
-            return;
+        if (!Touches(in pos, bMinX, bMinY, bMinZ, size)) return;
 
         hit = true;
 

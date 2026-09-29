@@ -68,6 +68,11 @@ uniform vec3 waveColor;
 uniform float gridSpacing;
 uniform float gridStrength;
 
+// The terrain's baked face shade (top bright, bottom dark, the sides in between), worked out here
+// from the world normal instead: a turned voxel body keeps the look of the terrain it came from
+// without being remeshed. Terrain meshes carry the shade in their colours and leave this at 0.
+uniform float worldShade;
+
 out vec4 finalColor;
 
 float sunVisibility(vec3 position)
@@ -113,17 +118,25 @@ vec3 pointLightAt(vec3 position, vec3 normal)
     return sum;
 }
 
+// Face shades of ChunkMesher's face table, blended by the squared normal components
+float directionalShade(vec3 n)
+{
+    vec3 squared = n * n;
+    return squared.x * 0.80 + squared.z * 0.72 + squared.y * (n.y > 0.0 ? 1.00 : 0.55);
+}
+
 void main()
 {
     vec3 normal = normalize(fragNormal);
+    vec3 albedo = fragColor.rgb * mix(1.0, directionalShade(normal), worldShade);
 
     float diffuse = max(dot(normal, -sunDirection), 0.0);
     diffuse *= sunVisibility(fragPosition);
 
-    vec3 lit = fragColor.rgb * (ambientColor + sunColor * diffuse + pointLightAt(fragPosition, normal));
+    vec3 lit = albedo * (ambientColor + sunColor * diffuse + pointLightAt(fragPosition, normal));
 
     // The vertex colour's alpha carries emissive (0 = lit normally, 1 = self-lit)
-    vec3 color = mix(lit, fragColor.rgb, fragColor.a);
+    vec3 color = mix(lit, albedo, fragColor.a);
 
     float eyeDistance = length(fragPosition - cameraPosition);
 
@@ -180,6 +193,7 @@ void main()
     private readonly int _locWaveColor;
     private readonly int _locGridSpacing;
     private readonly int _locGridStrength;
+    private readonly int _locWorldShade;
     private Material _material;
 
     public Material Material => _material;
@@ -218,6 +232,7 @@ void main()
         _locWaveColor = Raylib.GetShaderLocation(_shader, "waveColor");
         _locGridSpacing = Raylib.GetShaderLocation(_shader, "gridSpacing");
         _locGridStrength = Raylib.GetShaderLocation(_shader, "gridStrength");
+        _locWorldShade = Raylib.GetShaderLocation(_shader, "worldShade");
 
         _material = Raylib.LoadMaterialDefault();
         _material.Shader = _shader;
@@ -225,7 +240,12 @@ void main()
         // Both effects start switched off; a shader that is never told about them draws plain terrain
         SetWave(Vector3.Zero, 1e9f, 1f, 0f, Vector3.One);
         SetGrid(1f, 0f);
+        SetWorldShade(false);
     }
+
+    /// <summary>Shade faces by the world normal, for meshes that do not carry the terrain's face shade in their colours</summary>
+    public void SetWorldShade(bool on)
+        => Raylib.SetShaderValue(_shader, _locWorldShade, on ? 1f : 0f, ShaderUniformDataType.Float);
 
     /// <summary>The mode-switch ring for the next draws; strength 0 hides it</summary>
     public void SetWave(Vector3 center, float radius, float width, float strength, Vector3 color)

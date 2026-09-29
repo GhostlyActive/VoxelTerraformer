@@ -1,6 +1,6 @@
 # VoxelTerraformer
 
-A small voxel engine written in C# using raylib, with four games built on top of it.
+A small voxel engine written in C# using raylib, with five games built on top of it.
 
 The project started as an experiment with voxel terrain, but grew into a little playground for trying out different ways of representing and editing a world. You can walk around, dig into the terrain, build things, fly through a solar system, or just mess around with the engine.
 
@@ -22,6 +22,7 @@ Switch between the games at any time with **ESC → Games**.
 | **Rocket Storm** | Try to survive waves of rockets in Smooth mode. There are standard, cluster, buster and seeker rockets. Dig yourself some cover, shoot them down with the flak and see how high you can get on the local leaderboard. |
 | **Solar System** | Explore planets two to four kilometres across, complete with atmospheres, rings, an asteroid belt and real gravity. Fly freely in all six degrees of freedom, dive into an atmosphere, land on the surface and leave craters behind. Two of the planetary cores are molten. |
 | **Cave Dive** | Explore an underground world in the dark. Smooth mode only. Use your lantern to find your way, leave lamps behind as markers and dig crystals out of the walls. |
+| **Instant Camera** | Photograph a piece of the world, hold the print up somewhere else and put it down. Whatever was in the frame there makes way, and the photographed pieces stand exactly as the picture shows them, at any angle you hold it. |
 
 ## Three voxel modes, one world
 

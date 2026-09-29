@@ -54,6 +54,7 @@ public sealed class GameHost : IDisposable
     private readonly FrameStats _frameStats = new();
     private readonly FrameProfiler _profiler = new();
     private readonly ScreenRecorder _recorder = new();
+    private TiltShiftPass _tiltShift = null!;
 
     /// <summary>A frame longer than this is treated as a stall: the simulation steps at most this far</summary>
     private const float MaxFrameSeconds = 0.1f;
@@ -142,6 +143,14 @@ public sealed class GameHost : IDisposable
             .Choice("Video resolution", RecordingHeightLabels, RecordingHeightIndex, SetRecordingHeight, 2)
             .Choice("Video frame rate", RecordingRateLabels, RecordingRateIndex, SetRecordingRate, 1);
 
+        _pauseMenu.Settings.AddSection("TILT-SHIFT", () => _store.Save("Engine", _settings))
+            .Toggle("Tilt-shift", () => _settings.TiltShift, v => _settings.TiltShift = v, defaults.TiltShift)
+            .Value("Focus line from top", () => _settings.TiltShiftFocus, v => _settings.TiltShiftFocus = v, defaults.TiltShiftFocus, 0.02f, 0f, 1f, "0%")
+            .Value("Sharp band", () => _settings.TiltShiftBand, v => _settings.TiltShiftBand = v, defaults.TiltShiftBand, 0.02f, 0f, 0.8f, "0%")
+            .Value("Blur", () => _settings.TiltShiftBlur, v => _settings.TiltShiftBlur = v, defaults.TiltShiftBlur, 0.1f, 0.1f, 3f, "0.0")
+            .Value("Saturation", () => _settings.TiltShiftSaturation, v => _settings.TiltShiftSaturation = v, defaults.TiltShiftSaturation, 0.05f, 0.5f, 2f, "0%");
+
+        _tiltShift = new TiltShiftPass();
         _tuningMenu = new TuningMenu();
         _cursorFree = smokeTest;
         SetDebugOverlay(smokeTest); // on right away in the smoke test, so the stats end up on the screenshot
@@ -197,6 +206,10 @@ public sealed class GameHost : IDisposable
             Raylib.BeginMode3D(_game.Camera);
             _game.DrawWorld();
             Raylib.EndMode3D();
+
+            if (_settings.TiltShift)
+                _tiltShift.Apply(_settings.TiltShiftFocus, _settings.TiltShiftBand, _settings.TiltShiftBlur, _settings.TiltShiftSaturation);
+
             _profiler.Add(FrameSlot.Draw, drawStarted);
 
             if (_settings.ShowHud)
@@ -403,6 +416,7 @@ public sealed class GameHost : IDisposable
         _recorder.Dispose();
         _game?.Unload();
         _audio?.Dispose();
+        _tiltShift?.Unload();
 
         Raylib.CloseAudioDevice();
         Raylib.CloseWindow();

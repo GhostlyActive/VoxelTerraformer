@@ -169,6 +169,15 @@ public static class SmoothChunkMesher
     /// </summary>
     public static ChunkMeshData[] Build(
         MeshBuilder builder, in MeshGrid grid, Dictionary<int, byte[]> refinements, int worldX, int worldZ, int yStart, int yEnd)
+        => Build(builder, in grid, refinements, worldX, worldZ, yStart, yEnd, 0);
+
+    /// <summary>
+    /// <paramref name="worldY"/> offsets the colours for grids that do not start at the bottom of
+    /// the world (voxel bodies), so a piece cut out of the terrain keeps the colours of its height.
+    /// </summary>
+    public static ChunkMeshData[] Build(
+        MeshBuilder builder, in MeshGrid grid, Dictionary<int, byte[]> refinements, int worldX, int worldZ, int yStart, int yEnd,
+        int worldY)
     {
         builder.Clear();
 
@@ -196,7 +205,7 @@ public static class SmoothChunkMesher
             if (!GatherNeighborhood(in grid, scratch, x, y, z)) continue;
 
             (Color albedo, byte emissive) = SurfaceMaterial(
-                scratch.NeighborId, scratch.NeighborSolid, x, y, z, worldX, worldZ, grid.Scale);
+                scratch.NeighborId, scratch.NeighborSolid, x, y, z, worldX, worldY, worldZ, grid.Scale);
 
             for (int cz = 0; cz < divisions; cz++)
             for (int cy = 0; cy < divisions; cy++)
@@ -468,7 +477,7 @@ public static class SmoothChunkMesher
 
     /// <summary>Colour of the block carrying the surface; for air, the nearest solid neighbour (the floor preferred)</summary>
     private static (Color Albedo, byte Emissive) SurfaceMaterial(
-        byte[] neighborId, bool[] neighborSolid, int x, int y, int z, int worldX, int worldZ, int scale)
+        byte[] neighborId, bool[] neighborSolid, int x, int y, int z, int worldX, int worldY, int worldZ, int scale)
     {
         const int below = 10; // slot of (0,-1,0): floors should keep their own colour
 
@@ -488,7 +497,7 @@ public static class SmoothChunkMesher
         int dz = bestSlot / 9 - 1;
 
         byte id = neighborId[bestSlot];
-        Color albedo = TerrainColors.ForBlock(id, worldX + (x + dx) * scale, (y + dy) * scale, worldZ + (z + dz) * scale);
+        Color albedo = TerrainColors.ForBlock(id, worldX + (x + dx) * scale, worldY + (y + dy) * scale, worldZ + (z + dz) * scale);
         byte emissive = (byte)(Math.Clamp(BlockRegistry.Get(id).Emissive, 0f, 1f) * 255f);
 
         return (albedo, emissive);

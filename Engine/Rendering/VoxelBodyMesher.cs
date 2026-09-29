@@ -3,25 +3,27 @@ using VoxelEngine.World;
 namespace VoxelEngine.Rendering;
 
 /// <summary>
-/// Builds the mesh of one sub-chunk of a <see cref="VoxelBody"/> with the same greedy mesher the
-/// terrain uses: the sub-chunk plus a one-voxel rim of its neighbours goes into a
-/// <see cref="MeshGrid"/>, and equal faces merge into rectangles. Without the merging a planet a
-/// few hundred voxels across would be millions of vertices.
+/// Builds the mesh of one sub-chunk of a <see cref="VoxelBody"/> with the same meshers the terrain
+/// uses: the sub-chunk plus a one-voxel rim of its neighbours goes into a <see cref="MeshGrid"/>,
+/// together with the sub-voxel shapes that fall inside it. Hard-edged, equal faces merge into
+/// rectangles; without the merging a planet a few hundred voxels across would be millions of
+/// vertices. Smooth, the body gets the terrain's marching cubes.
 ///
-/// Unlike the terrain there is no directional shade per face. On a sphere every face direction
-/// is equally valid, so a baked "top is bright" would fight the sunlight the shader computes.
+/// There is no directional shade baked into the colours. On a sphere every face direction is
+/// equally valid, so a baked "top is bright" would fight the sunlight the shader computes; a body
+/// that asks for <see cref="VoxelBody.WorldShade"/> gets it from the shader, by the world normal,
+/// and its mesh stays valid however it turns.
 /// </summary>
 public static class VoxelBodyMesher
 {
-    private static readonly Dictionary<int, byte[]> NoRefinements = new();
-
     [ThreadStatic] private static byte[]? _grid;
+    [ThreadStatic] private static Dictionary<int, byte[]>? _refinements;
 
     /// <summary>
     /// Vertices come out in body voxel coordinates, so every sub-chunk of a body is drawn with
     /// the same model matrix.
     /// </summary>
-    public static ChunkMeshData[] Build(MeshBuilder builder, VoxelBody body, int originX, int originY, int originZ)
+    public static ChunkMeshData[] Build(MeshBuilder builder, VoxelBody body, int originX, int originY, int originZ, bool smooth = false)
     {
         const int size = VoxelBody.ChunkSize;
 
@@ -33,8 +35,27 @@ public static class VoxelBodyMesher
         for (int x = -1; x <= size; x++)
             blocks[grid.Index(x, y, z)] = (byte)body.Get(originX + x, originY + y, originZ + z);
 
-        ChunkMeshData[] parts = ChunkMesher.Build(builder, in grid, NoRefinements,
-            originX, originZ, 0, size, originY, directionalShade: false);
+        Dictionary<int, byte[]> refinements = _refinements ??= new Dictionary<int, byte[]>();
+        refinements.Clear();
+
+        foreach ((int index, byte[] field) in body.Refinements)
+        {
+            (int x, int y, int z) = body.Coordinates(index);
+            x -= originX;
+            y -= originY;
+            z -= originZ;
+
+            if (x < -1 || x > size || y < -1 || y > size || z < -1 || z > size) continue;
+            refinements[grid.Index(x, y, z)] = field;
+        }
+
+        (int colorX, int colorY, int colorZ) = body.ColorOrigin;
+
+        ChunkMeshData[] parts = smooth
+            ? SmoothChunkMesher.Build(builder, in grid, refinements,
+                colorX + originX, colorZ + originZ, 0, size, colorY + originY)
+            : ChunkMesher.Build(builder, in grid, refinements,
+                colorX + originX, colorZ + originZ, 0, size, colorY + originY, directionalShade: false);
 
         // The mesher works in sub-chunk coordinates; the body wants them in its own
         foreach (ChunkMeshData part in parts)
