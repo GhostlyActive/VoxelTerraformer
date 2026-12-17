@@ -1,100 +1,191 @@
 # VoxelTerraformer
 
-A small voxel engine written in C# using raylib, with five games built on top of it.
+A voxel engine written in C#, with five small games built on top of it. The whole world can be dug up, built on and reshaped, as hard-edged blocks or as smooth terrain.
 
-The project started as an experiment with voxel terrain, but grew into a little playground for trying out different ways of representing and editing a world. You can walk around, dig into the terrain, build things, fly through a solar system, or just mess around with the engine.
+<p align="center">
+  <img src="Screenshots/demo.gif" width="640" alt="A landscape made of blocks turns into smooth hills, and a hole is dug into one of them. Then a flight through a solar system, past moons and up to a green planet with a crater."><br>
+  Watch the <a href="https://www.youtube.com/watch?v=vWNqucjytic">video</a> on YouTube
+</p>
 
-The engine takes care of the world, terrain generation, chunk streaming, meshing, rendering, input, UI and audio. The games themselves live under `Games/` and are kept separate from the engine.
+The project started in January 2026 as an experiment with voxel terrain. It grew into a playground for different ways of storing, drawing and editing a world. No finished engine like Unity or Unreal is used here. The library [raylib](https://www.raylib.com/) opens the window and passes the triangles to the graphics card, and the rest is part of this repository.
 
-The main idea behind the project is to have **one world, but different ways of working with it** — from simple blocks to smooth, fully editable terrain.
+[Try it](#try-it) · [The games](#the-games) · [Three voxel modes](#three-voxel-modes) · [How it stays fast](#how-it-stays-fast) · [Controls](#controls) · [Adding a game](#adding-a-game) · [Code overview](#code-overview)
 
-![Flight over smooth voxel terrain and through the solar system, past a ringed planet and the sun](Screenshots/demo.gif)
 
-[▶ Watch on YouTube](https://www.youtube.com/watch?v=vWNqucjytic)
+## Try it
 
-## Games
+**Download:** The [releases page](https://github.com/GhostlyActive/VoxelTerraformer/releases) has a zip file for Windows, Linux and macOS (Apple chip). Unpack it and start `Terraformer`. You do not have to install anything else. The files are not signed, so Windows and macOS show a warning at the first start.
 
-Switch between the games at any time with **ESC → Games**.
+Version 0.1.0 is older than the code in this repository. The game *Instant Camera*, flying without limits and recording videos are not part of it yet.
 
-| Game | What you do |
-| --- | --- |
-| **Free Walk** | The sandbox. Build, dig, switch between the three voxel modes and play around with the different settings. Mountains and caves can reach 256 blocks in height, and there's a jetpack to help you get around. |
-| **Rocket Storm** | Try to survive waves of rockets in Smooth mode. There are standard, cluster, buster and seeker rockets. Dig yourself some cover, shoot them down with the flak and see how high you can get on the local leaderboard. |
-| **Solar System** | Explore planets two to four kilometres across, complete with atmospheres, rings, an asteroid belt and real gravity. Fly freely in all six degrees of freedom, dive into an atmosphere, land on the surface and leave craters behind. Two of the planetary cores are molten. |
-| **Cave Dive** | Explore an underground world in the dark. Smooth mode only. Use your lantern to find your way, leave lamps behind as markers and dig crystals out of the walls. |
-| **Instant Camera** | Photograph a piece of the world, hold the print up somewhere else and put it down. Whatever was in the frame there makes way, and the photographed pieces stand exactly as the picture shows them, at any angle you hold it. |
-
-## Three voxel modes, one world
-
-Press **V** to switch between three different ways of working with the same world:
-
-- **Blocks** — place and remove whole blocks.
-- **Sculpt** — use a sphere brush to edit the terrain at 8× the resolution of a block.
-- **Smooth** — use the same brush, but with rounded terrain generated using marching cubes.
-
-The important part is that these are not separate worlds. The underlying world data stays the same, so you can switch between the modes without losing your changes.
-
-Switching modes is also visual: the new mode spreads across the terrain as a coloured ring, rebuilding the nearest terrain first. The ring only moves forward as the terrain is actually rebuilt.
-
-## How it scales
-
-The world is divided into chunks that are 32 blocks wide and up to 256 blocks tall. Empty chunks, such as areas containing only sky or solid rock, are skipped to save memory.
-
-Chunks are loaded and generated around the player as they are needed. Generation runs on worker threads so it doesn't block the game. Once neighbouring chunks are ready, their meshes can be built.
-
-Chunks close to the player are split into four smaller sections and rendered in full detail. When you edit the terrain, only the sections affected by your changes need to be rebuilt. These updates are given priority so edits appear quickly.
-
-Chunks further away use a simpler version of the terrain. Their blocks are combined into larger 2 m and 4 m sections, reducing the amount of geometry that needs to be rendered.
-
-## Layout
-
-```text
-Engine/        VoxelEngine.dll: Core, World, Rendering, Scenes, Input, UI, Audio, Effects, MathTools, Config
-Games/<Id>/    one project per game: <Id>.csproj, Scripts/, Assets/
-Program.cs     the launcher; finds the games by attribute
-Tests/         xunit tests over the engine's pure logic
-```
-
-Games only reference the engine and cannot see each other.
-
-Adding a new game is meant to be simple. Create `Games/MyGame/MyGame.csproj`:
-
-```xml
-<Project Sdk="Microsoft.NET.Sdk"></Project>
-```
-
-Then derive a class from `VoxelEngine.Core.Game` and add the `GameDefinition` attribute:
-
-```csharp
-[GameDefinition("MyGame", "My Game", "One-line description")]
-public sealed class MyGame : Game { ... }
-```
-
-See [Games/README.md](Games/README.md) for more information about what a game gets from the engine.
-
-## Controls
-
-| Key | Action |
-| --- | --- |
-| **W A S D**, mouse | Move and look. In Solar System you can fly freely, with no fixed up direction. |
-| **Shift** / **Space** | Sprint / jump. Hold Space in the air to use the jetpack, or boost upwards in Solar System. |
-| **Q** / **E** | Roll the ship in Solar System. |
-| **LMB** / **RMB** | Remove / place terrain. Hold in Sculpt and Smooth; charge and fire in Solar System. |
-| **Wheel**, **Ctrl + Wheel** | Change build distance / brush size. |
-| **V** | Switch voxel mode. |
-| **F** | Fire the flak in Rocket Storm / full stop in Solar System. |
-| **Z** / **U** | Move the sun / change the clock speed. |
-| **M**, **F3**, **ESC** | Tuning menu, debug overlay, and pause menu with display and control settings. |
-
-## Running it
-
-Builds from [Releases](../../releases) are self-contained, so you don't need to install .NET to run them.
-
-From source:
+**From source:** Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run this command in the project folder:
 
 ```bash
 dotnet run -c Release --project Terraformer.csproj
 ```
 
-![Blocks mode](Screenshots/Image1.png)
-![Smooth mode](Screenshots/Image2.png)
+The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to switch to another one.
+
+
+## The games
+
+<table>
+  <tr>
+    <td width="40%"><img src="Screenshots/Free_Walk.jpg" width="320" alt="A wide landscape of blocks with hills, rock towers and deep blue canyons"></td>
+    <td><b>Free Walk</b><br>The sandbox, without a goal and without enemies. Build, dig, switch between the voxel modes and fly over the mountains with a jetpack. The world is 256 blocks high, and tunnels run through the rock.</td>
+  </tr>
+  <tr>
+    <td width="40%"><img src="Screenshots/Rocket_Storm.jpg" width="320" alt="Rockets with trails of smoke fall from the sky, and an explosion lights up a crater"></td>
+    <td><b>Rocket Storm</b><br>Survive waves of rockets. Every hit tears a crater into the ground, so dig a hole and take cover. Some rockets split in the air, some follow you, and the heaviest ones leave a crater twice as wide. You can shoot them down with the flak. The ten best results are saved.</td>
+  </tr>
+  <tr>
+    <td width="40%"><img src="Screenshots/Solar_System.jpg" width="320" alt="A green planet made of small cubes, with a deep crater that shows the brown core. Moons and other planets around it."></td>
+    <td><b>Solar System</b><br>Fly between six planets that are about two to four kilometers wide, with moons, a ring and an asteroid belt. There is no up and down, and every planet attracts your ship. You can land on the planets, or shoot holes into them. Two of them have a core of magma. If you hit it, the planet explodes.</td>
+  </tr>
+  <tr>
+    <td width="40%"><img src="Screenshots/Cave_Dive.jpg" width="320" alt="A dark tunnel in the light of a lantern. Two lamps glow on the floor, and a blue crystal shines at the end."></td>
+    <td><b>Cave Dive</b><br>Explore dark tunnels with a lantern. Dig your way through the rock, and leave lamps behind so that you find the way back. Glowing crystals are hidden in the walls, but they are very rare.</td>
+  </tr>
+  <tr>
+    <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
+    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The idea comes from the game <i>Viewfinder</i>.</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="Screenshots/Instant_Camera_Steps.png" alt="Three steps. 1: a stone arch on a meadow, with the camera in the hand. 2: the photo of the arch is held up at an angle in front of a tree. 3: the arch stands there, tilted exactly like the photo, and the part of the tree behind the photo is gone."><br>
+  <sub>Instant Camera: whatever stood behind the photo makes way for it</sub>
+</p>
+
+
+## Three voxel modes
+
+<p align="center">
+  <img src="Screenshots/Voxel_Modes.png" alt="The same wall three times. 1: a wall with a window, made of large blocks. 2: a round piece is cut out of the wall, and a ball of small cubes lies in front of it. 3: the same wall and the same ball with a smooth, rounded surface."><br>
+  <sub>The same place in all three modes. Nothing is changed between the second and the third picture.</sub>
+</p>
+
+The `V` key switches between three ways of working with the same world:
+
+- **Blocks:** One click removes or places a whole block.
+- **Sculpt:** A round brush works with much smaller cubes. 8 × 8 × 8 of them fit into one block.
+- **Smooth:** The same brush, but the surface is rounded.
+
+Switching does not change the world itself. Nothing gets lost, and you can go back at any time. A colored ring runs from the player across the terrain and shows how far the new look has come.
+
+**How can the same data have hard edges and be smooth?** For every block that was edited with the brush, the engine stores 512 small cells. Each cell has a value from 0 (empty) to 255 (full). In the modes Blocks and Sculpt, every cell that is at least half full is drawn as a small cube. In the mode Smooth, the values are first averaged with their neighbors. Then an algorithm called [marching cubes](https://en.wikipedia.org/wiki/Marching_cubes) finds the places where the average crosses the middle, and puts the surface exactly there.
+
+
+## How it stays fast
+
+The world has no edge. It is divided into columns of 32 × 32 blocks, called chunks. About 3,200 of them are loaded around the player, which is a radius of one kilometer. While you walk, new chunks are added in front of you and old ones are removed behind you.
+
+<p align="center">
+  <img src="Screenshots/Level_of_Detail.png" alt="On the left a round map of the world with the player in the middle and rings at 256 and 768 meters. On the right the same hill three times: with blocks of 1 meter near the player, with blocks of 2 meters further away, and with blocks of 4 meters in the distance."><br>
+  <sub>The further away the terrain is, the larger its blocks are</sub>
+</p>
+
+- **Larger blocks in the distance:** Nobody can see single blocks from far away. This is why they are combined, as shown in the picture. At the start, 5.5 million triangles are enough for everything within one kilometer. Without this, it would be 26.9 million.
+- **No memory for empty space:** Every chunk is divided into 8 layers. A layer that only contains air or only contains rock is stored as a single number. At the start, the world takes up 205 MB instead of 802 MB.
+- **Only visible faces:** Two blocks next to each other hide the faces between them, so these are left out. Neighboring faces that look the same are merged into one large rectangle.
+- **Work in the background:** Terrain and triangles are calculated on several processor cores while the game continues. Your own changes always go first, so you see them almost immediately.
+
+
+## Controls
+
+### In every game
+
+| Key   | What it does                                                            |
+| ----- | ----------------------------------------------------------------------- |
+| `ESC` | Menu with the games, the settings, saving and loading                   |
+| `M`   | Values to play with, such as speed, gravity, brush, fog and clouds      |
+| `K`   | Record a video to the desktop. This needs [ffmpeg](https://ffmpeg.org/) |
+| `F3`  | Frame rate and other measurements                                       |
+
+### On foot
+
+| Key                    | What it does                                                            |
+| ---------------------- | ----------------------------------------------------------------------- |
+| `W` `A` `S` `D`, mouse | Walk and look around                                                    |
+| `Shift`                | Run                                                                     |
+| `Space`                | Jump. Hold it in the air for the jetpack (Free Walk and Instant Camera) |
+| Left mouse button      | Dig. Hold it in the modes Sculpt and Smooth                             |
+| Right mouse button     | Build. In Cave Dive, it places a lamp                                   |
+| Mouse wheel            | How far you can reach                                                   |
+| `Ctrl` and mouse wheel | Size of the brush                                                       |
+| `V`                    | Switch the voxel mode (Free Walk and Instant Camera)                    |
+| `G`                    | Fly without limits, also through walls (Free Walk and Instant Camera)   |
+| `Z` and `U`            | Move the sun                                                            |
+| `F`                    | Fire the flak (Rocket Storm)                                            |
+| `R`                    | Start again after the end (Rocket Storm)                                |
+
+### In the spaceship
+
+| Key                    | What it does                             |
+| ---------------------- | ---------------------------------------- |
+| `W` `A` `S` `D`, mouse | Fly and steer                            |
+| `Space` and `Ctrl`     | Fly up and down                          |
+| `Q` and `E`            | Roll                                     |
+| `Shift`                | Boost                                    |
+| `F`                    | Stop the ship                            |
+| Left mouse button      | Hold it to charge a shot, let go to fire |
+
+### With the instant camera
+
+| Key                             | What it does                                                 |
+| ------------------------------- | ------------------------------------------------------------ |
+| Left mouse button               | Hold it to look through the camera, let go to take the photo |
+| Right mouse button              | Raise the photo, or lower it again                           |
+| Left mouse button, photo raised | Put the photo down                                           |
+| `Q` and `E`                     | Turn the raised photo                                        |
+| Mouse wheel                     | How deep the photo reaches into the world                    |
+
+The letters are those of an American keyboard. On a German one, `Y` and `Z` are swapped.
+
+Free Walk and Cave Dive can be saved in the menu. If you do not load a saved world, the game always starts with a new one. The settings also contain the resolution, the view distance and an effect that makes the world look like a miniature.
+
+
+## Adding a game
+
+Every game is a folder under `Games/` with its own small project. The games only know the engine and not each other.
+
+1. Create the file `Games/MyGame/MyGame.csproj` with this single line:
+
+   ```xml
+   <Project Sdk="Microsoft.NET.Sdk"></Project>
+   ```
+
+2. Write a class that inherits from `Game`, and give it a name with an attribute:
+
+   ```csharp
+   [GameDefinition("MyGame", "My Game", "One-line description")]
+   public sealed class MyGame : Game { ... }
+   ```
+
+The game then appears in the menu on its own. What the engine provides for it is described in [`Games/README.md`](Games/README.md). [`FreeWalkGame.cs`](Games/FreeWalk/Scripts/FreeWalkGame.cs) shows how little code a game needs.
+
+
+## Code overview
+
+| Folder                                | Content                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| [`Engine/World`](Engine/World)         | Chunks, the cells of edited blocks, generating the terrain, saving and loading     |
+| [`Engine/Rendering`](Engine/Rendering) | From blocks to triangles, levels of detail, light, sky and clouds                  |
+| [`Engine/Scenes`](Engine/Scenes)       | A complete world for a game, with player, sun and particles                        |
+| [`Engine/Input`](Engine/Input)         | Walking, jumping, collisions and flying                                            |
+| [`Engine/UI`](Engine/UI)               | Menus and displays                                                                 |
+| [`Engine/Audio`](Engine/Audio)         | Sounds. They are calculated by the program if there is no sound file               |
+| [`Games`](Games)                       | The five games                                                                     |
+| [`Tests`](Tests)                       | Tests for the parts of the engine that work without a window                       |
+| [`Program.cs`](Program.cs)             | The start of the program, which looks for the games                                |
+
+Run the tests with:
+
+```bash
+dotnet test Tests/Tests.csproj
+```
+
+
+## License
+
+The project is released under the [MIT License](LICENSE). It uses [raylib](https://github.com/raysan5/raylib) through [Raylib-cs](https://github.com/raylib-cs/raylib-cs), both under the zlib license. The tables for marching cubes follow the description by [Paul Bourke](https://paulbourke.net/geometry/polygonise/).
