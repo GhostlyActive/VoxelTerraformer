@@ -16,8 +16,6 @@ The project started in January 2026 as an experiment with voxel terrain. It grew
 
 **Download:** The [releases page](https://github.com/GhostlyActive/VoxelTerraformer/releases) has a zip file for Windows, Linux and macOS (Apple chip). Unpack it and start `Terraformer`. You do not have to install anything else. The files are not signed, so Windows and macOS show a warning at the first start.
 
-Version 0.1.0 is older than the code in this repository. The game *Instant Camera*, flying without limits and recording videos are not part of it yet.
-
 **From source:** Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run this command in the project folder:
 
 ```bash
@@ -43,8 +41,8 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
     <td><b>Solar System</b><br>Fly between six planets that are about two to four kilometers wide, with moons, a ring and an asteroid belt. There is no up and down, and every planet attracts your ship. You can land on the planets, or shoot holes into them. Two of them have a core of magma. If you hit it, the planet explodes.</td>
   </tr>
   <tr>
-    <td width="40%"><img src="Screenshots/Cave_Dive.jpg" width="320" alt="A dark tunnel in the light of a lantern. Two lamps glow on the floor, and a blue crystal shines at the end."></td>
-    <td><b>Cave Dive</b><br>Explore dark tunnels with a lantern. Dig your way through the rock, and leave lamps behind so that you find the way back. Glowing crystals are hidden in the walls, but they are very rare.</td>
+    <td width="40%"><img src="Screenshots/Cave_Dive.jpg" width="320" alt="A dark cave in the light of a lantern. Blue crystals glow on the walls, and lamps light up a corner."></td>
+    <td><b>Cave Dive</b><br>Explore dark tunnels with a lantern. Dig your way through the rock, and leave lamps behind so that you find the way back. Glowing crystals grow on the walls. Dig them out to collect them.</td>
   </tr>
   <tr>
     <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
