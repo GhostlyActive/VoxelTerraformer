@@ -23,6 +23,7 @@ public sealed class CaveDiveGame : Game
     private const float LanternRange = 22f;
     private const float LampRange = 16f;
     private const float CrystalReach = 48f;
+    private const string CollectedKey = "CaveDive/Collected";
 
     private static readonly Vector3 LanternColor = new(1.0f, 0.86f, 0.62f);
     private static readonly Vector3 LampColor = new(1.0f, 0.7f, 0.35f);
@@ -34,8 +35,8 @@ public sealed class CaveDiveGame : Game
     }
 
     private VoxelTerrainScene _scene = null!;
-    private CaveGenerator _generator = null!;
-    private readonly HashSet<Vector3> _collected = new();
+    private readonly Dictionary<ChunkCoord, List<Vector3>> _crystals = new();
+    private int _collected;
     private float _flicker;
     private float _time;
     private int _lamps;
@@ -54,14 +55,12 @@ public sealed class CaveDiveGame : Game
 
     public override void Load()
     {
-        _generator = new CaveGenerator(Materials.Crystal, seed: 9001);
-
         _scene = new VoxelTerrainScene(Context, new VoxelTerrainOptions
         {
             SaveSlot = "cave-dive",
             Spawn = new Vector3(128, 40, 128),
             SpawnOnSurface = false,
-            Generator = _generator,
+            Generator = new CaveGenerator(Materials.Crystal, seed: 9001),
             Mode = TerrainMode.Smooth,
             WorldHeight = WorldHeight,
             BuildMaterial = Materials.Lamp,
@@ -141,7 +140,7 @@ public sealed class CaveDiveGame : Game
         CollectCrystals();
     }
 
-    /// <summary>A crystal that is no longer in the world was dug out</summary>
+    /// <summary>A crystal that was there before and is gone now was dug out</summary>
     private void CollectCrystals()
     {
         Vector3 at = _scene.Player.Position;
@@ -151,19 +150,38 @@ public sealed class CaveDiveGame : Game
         for (int dz = -1; dz <= 1; dz++)
         for (int dx = -1; dx <= 1; dx++)
         {
-            if (!_generator.Crystals.TryGetValue(new ChunkCoord(chunkX + dx, chunkZ + dz), out List<Vector3>? crystals)) continue;
+            var coord = new ChunkCoord(chunkX + dx, chunkZ + dz);
+            if (!_scene.World.TryGetChunk(coord, out Chunk chunk)) continue; // still loading, nothing in it is gone
 
-            foreach (Vector3 crystal in crystals)
+            if (!_crystals.TryGetValue(coord, out List<Vector3>? crystals))
+                _crystals[coord] = crystals = CrystalsIn(chunk);
+
+            for (int i = crystals.Count - 1; i >= 0; i--)
             {
-                if (_collected.Contains(crystal)) continue;
+                Vector3 crystal = crystals[i];
                 if (Vector3.DistanceSquared(crystal, at) > CrystalReach * CrystalReach) continue;
                 if (_scene.World.GetBlock((int)MathF.Floor(crystal.X), (int)MathF.Floor(crystal.Y), (int)MathF.Floor(crystal.Z)) == Materials.Crystal) continue;
 
-                _collected.Add(crystal);
+                crystals.RemoveAt(i);
+                _collected++;
                 _scene.AddLight(crystal, 8f, new Vector3(0.5f, 1.2f, 1.4f), 0.6f);
                 Context.Audio.Play("crystal", 0.6f, 0.9f + Random.Shared.NextSingle() * 0.3f);
             }
         }
+    }
+
+    /// <summary>Read from the blocks, so it does not matter whether the chunk was generated or comes from a save</summary>
+    private static List<Vector3> CrystalsIn(Chunk chunk)
+    {
+        var found = new List<Vector3>();
+
+        for (int y = 0; y < WorldHeight; y++)
+        for (int z = 0; z < Chunk.Size; z++)
+        for (int x = 0; x < Chunk.Size; x++)
+            if (chunk.GetLocal(x, y, z, WorldHeight) == Materials.Crystal)
+                found.Add(chunk.WorldPosition + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
+
+        return found;
     }
 
     public override void UpdateAlways() => _scene.PumpMeshUploads();
@@ -180,7 +198,7 @@ public sealed class CaveDiveGame : Game
         Vector3 at = _scene.Player.Position;
         float depth = _scene.SurfaceHeight(at.X, at.Z) - at.Y;
 
-        Hud.Text($"Crystals {_collected.Count}", 16, 40, 24, new Color(140, 235, 255, 255));
+        Hud.Text($"Crystals {_collected}", 16, 40, 24, new Color(140, 235, 255, 255));
         Hud.Text($"Lamps {_lamps}", 16, 70, 20);
         Hud.Text($"Depth {MathF.Max(0f, depth):0} m", 16, 96, 20, depth > 60f ? Hud.Warning : Hud.Ink);
 
@@ -194,9 +212,22 @@ public sealed class CaveDiveGame : Game
                 16, 122, 18, Color.SkyBlue);
     }
 
-    public override bool SaveGame() => _scene.Save();
+    public override bool SaveGame()
+    {
+        if (!_scene.Save()) return false;
 
-    public override bool LoadGame() => _scene.Load();
+        Context.Store.Save(CollectedKey, _collected);
+        return true;
+    }
+
+    public override bool LoadGame()
+    {
+        if (!_scene.Load()) return false;
+
+        _crystals.Clear(); // the save brings its own chunks
+        _collected = Context.Store.Load<int>(CollectedKey);
+        return true;
+    }
 
     public override void Unload() => _scene.Dispose();
 }
