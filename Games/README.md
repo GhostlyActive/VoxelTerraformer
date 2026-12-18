@@ -60,9 +60,9 @@ returns the same id, so a game can register every time it starts.
 
 Dials: `Context.Tuning.AddSection("MY GAME", save)` puts the game's own values into the menu on
 **M**, next to the scene's; `Context.Store.Load<T>(key)` / `Save` keep them (or anything else,
-such as a leaderboard) in the product's settings file. Remove the section in `Unload`. Cave Dive,
-Rocket Storm and Solar System show the pattern. Display, mouse and view distance apply to every
-game and live in the pause menu under **Settings**, owned by the host.
+such as a leaderboard) in the product's settings file. Remove the section in `Unload`. Rocket
+Storm and Solar System show the pattern. Display, mouse and view distance apply to every game and
+live in the pause menu under **Settings**, owned by the host.
 
 ## Sounds
 
