@@ -28,7 +28,7 @@ internal sealed class Photograph : IDisposable
     /// Further out a block is a few pixels on screen and goes whole to one side; cut finely, the
     /// faces of a deep photograph alone would come to millions of triangles.
     /// </summary>
-    private const float PreciseReach = 100f;
+    private const float PreciseReach = 50f;
 
     private const int PictureSize = 1024;
 
