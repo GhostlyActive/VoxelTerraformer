@@ -27,26 +27,34 @@ public static class VoxelBodyMesher
     {
         const int size = VoxelBody.ChunkSize;
 
+        // Deep inside the rock, or out in the air around a piece, there is no surface to find,
+        // and most sub-chunks of a large body are of that kind
+        if (body.IsSurfaceFree(originX, originY, originZ)) return Array.Empty<ChunkMeshData>();
+
         byte[] blocks = _grid ??= new byte[MeshGrid.LengthFor(size, size)];
         var grid = new MeshGrid(blocks, size, size, 1);
 
         for (int y = -1; y <= size; y++)
         for (int z = -1; z <= size; z++)
-        for (int x = -1; x <= size; x++)
-            blocks[grid.Index(x, y, z)] = (byte)body.Get(originX + x, originY + y, originZ + z);
+            body.CopyRow(originX - 1, originY + y, originZ + z, blocks.AsSpan(grid.Index(-1, y, z), grid.Stride));
 
         Dictionary<int, byte[]> refinements = _refinements ??= new Dictionary<int, byte[]>();
         refinements.Clear();
 
-        foreach ((int index, byte[] field) in body.Refinements)
+        // A piece of terrain has its shaped voxels where it was cut near the eye; out of reach
+        // of those, going through all of them for every sub-chunk would be most of the work
+        if (body.HasShapesNear(originX, originY, originZ))
         {
-            (int x, int y, int z) = body.Coordinates(index);
-            x -= originX;
-            y -= originY;
-            z -= originZ;
+            foreach ((int index, byte[] field) in body.Refinements)
+            {
+                (int x, int y, int z) = body.Coordinates(index);
+                x -= originX;
+                y -= originY;
+                z -= originZ;
 
-            if (x < -1 || x > size || y < -1 || y > size || z < -1 || z > size) continue;
-            refinements[grid.Index(x, y, z)] = field;
+                if (x < -1 || x > size || y < -1 || y > size || z < -1 || z > size) continue;
+                refinements[grid.Index(x, y, z)] = field;
+            }
         }
 
         (int colorX, int colorY, int colorZ) = body.ColorOrigin;

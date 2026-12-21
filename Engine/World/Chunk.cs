@@ -160,11 +160,86 @@ public class Chunk
         Modified = true;
     }
 
-    private void Materialize(int slab)
+    private byte[] Materialize(int slab)
     {
         var data = new byte[SlabBytes];
         if (_uniform[slab] != 0) Array.Fill(data, _uniform[slab]);
         _slabs[slab] = data;
+        return data;
+    }
+
+    /// <summary>
+    /// A slab as it is stored, for reading whole rows out of it: its blocks, laid out
+    /// x + Size * (z + Size * row in the slab), or null and the one block it consists of.
+    /// </summary>
+    internal byte[]? SlabBlocks(int slab, out byte uniform)
+    {
+        uniform = _uniform[slab];
+        return _slabs[slab];
+    }
+
+    /// <summary>
+    /// Turns a run of blocks along x to air, shapes and all, in one go. False when the run was
+    /// air already, and then nothing is allocated or marked for it.
+    /// </summary>
+    internal bool ClearRun(int x, int y, int z, int count)
+    {
+        int slab = y / SlabHeight;
+        byte[]? data = _slabs[slab];
+        int start = SlabIndex(x, y, z);
+
+        if (data == null)
+        {
+            if (_uniform[slab] == BlockRegistry.Air) return false;
+            data = Materialize(slab);
+        }
+        else if (data.AsSpan(start, count).IndexOfAnyExcept(BlockRegistry.Air) < 0)
+        {
+            return false;
+        }
+
+        Array.Clear(data, start, count);
+
+        if (_refinements.Count > 0)
+            for (int i = 0; i < count; i++)
+                _refinements.Remove(Index(x + i, y, z));
+
+        Modified = true;
+        return true;
+    }
+
+    /// <summary>Turns a whole slab to air, shapes and all, without touching its blocks one by one. False when it was air already.</summary>
+    internal bool ClearSlab(int slab)
+    {
+        byte[]? data = _slabs[slab];
+
+        if (data == null ? _uniform[slab] == BlockRegistry.Air : data.AsSpan().IndexOfAnyExcept(BlockRegistry.Air) < 0)
+            return false;
+
+        _slabs[slab] = null;
+        _uniform[slab] = BlockRegistry.Air;
+
+        if (_refinements.Count > 0)
+        {
+            foreach (int index in _refinements.Keys.ToArray())
+                if (DecodeIndex(index).Y / SlabHeight == slab) _refinements.Remove(index);
+        }
+
+        Modified = true;
+        return true;
+    }
+
+    /// <summary>Lets go of a slab's array once every block in it is the same again, as after a carve that emptied it</summary>
+    internal void CompactSlab(int slab)
+    {
+        byte[]? data = _slabs[slab];
+        if (data == null) return;
+
+        byte first = data[0];
+        if (data.AsSpan().IndexOfAnyExcept(first) >= 0) return;
+
+        _slabs[slab] = null;
+        _uniform[slab] = first;
     }
 
     public bool TryGetRefinement(int x, int y, int z, int worldHeight, out byte[] field)

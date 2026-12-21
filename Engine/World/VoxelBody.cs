@@ -12,20 +12,43 @@ namespace VoxelEngine.World;
 ///
 /// The grid is split into cubes of <see cref="ChunkSize"/> so a hit only forces the few sub-chunks
 /// it touched to be remeshed. Without that, a planet of a hundred voxels across would rebuild a
-/// million voxels for every shot.
+/// million voxels for every shot. A sub-chunk of nothing but one block holds no array at all,
+/// the way a slab of the world's chunks does: the air around a piece of terrain and the solid
+/// rock inside it, like the core of a planet, cost no memory and are skipped as a whole.
 /// </summary>
 /// <summary>Reports a voxel a carve took out: its centre in world space and the material that was there</summary>
 public delegate void VoxelRemoved(Vector3 worldPosition, byte block);
 
 public sealed class VoxelBody
 {
-    /// <summary>Side length of one meshing sub-chunk; <see cref="Size"/> has to be a multiple of it</summary>
-    public const int ChunkSize = 32;
+    private const int ChunkShift = 5;
 
-    private readonly byte[] _blocks;
+    /// <summary>Side length of one meshing sub-chunk; <see cref="Size"/> has to be a multiple of it</summary>
+    public const int ChunkSize = 1 << ChunkShift;
+
+    private const int ChunkMask = ChunkSize - 1;
+    private const int ChunkVolume = ChunkSize * ChunkSize * ChunkSize;
+
+    /// <summary>
+    /// The largest grid a body can have. Shaped voxels are kept by their index in the whole grid,
+    /// and past this size the index of the last voxel no longer fits an int.
+    /// </summary>
+    public const int MaxSize = 1280;
+
+    // One entry per sub-chunk: its blocks, or null while the sub-chunk is all one block (_uniform
+    // says which). A sub-chunk's own layout is x + ChunkSize * (z + ChunkSize * y), that of a slab
+    // in the world, so whole rows go from one to the other in one copy.
+    private readonly byte[]?[] _parts;
+    private readonly byte[] _uniform;
+    private int _allocatedParts;
+
+    // Shaped voxels: the fields by the voxel's index in the whole grid, and how many each
+    // sub-chunk holds, so one without any is told at a glance
     private readonly Dictionary<int, byte[]> _refinements = new();
+    private readonly int[] _shaped;
     private readonly bool[] _chunkDirty;
     private readonly int _chunksPerAxis;
+    private int _dirtyChunks;
 
     private readonly Vector3 _gridCenter;
 
@@ -80,25 +103,46 @@ public sealed class VoxelBody
     {
         if (size <= 0 || size % ChunkSize != 0)
             throw new ArgumentException($"Size has to be a positive multiple of {ChunkSize}", nameof(size));
+        if (size > MaxSize)
+            throw new ArgumentException($"A body can be at most {MaxSize} voxels across, not {size}", nameof(size));
 
         Name = name;
         Size = size;
         VoxelScale = voxelScale;
         SpinSpeed = spinSpeed;
 
-        _blocks = new byte[size * size * size];
         _chunksPerAxis = size / ChunkSize;
-        _chunkDirty = new bool[_chunksPerAxis * _chunksPerAxis * _chunksPerAxis];
+        int chunks = _chunksPerAxis * _chunksPerAxis * _chunksPerAxis;
+
+        _parts = new byte[]?[chunks];
+        _uniform = new byte[chunks];
+        _shaped = new int[chunks];
+        _chunkDirty = new bool[chunks];
         _gridCenter = new Vector3(size * 0.5f);
 
-        Array.Fill(_chunkDirty, true);
+        MarkAllDirty();
     }
 
     public void Advance(float dt) => Spin = (Spin + SpinSpeed * dt) % MathF.Tau;
 
     public bool IsChunkDirty(int chunkIndex) => _chunkDirty[chunkIndex];
 
-    public void MarkChunkClean(int chunkIndex) => _chunkDirty[chunkIndex] = false;
+    /// <summary>Sub-chunks waiting to be remeshed; at 0 a renderer passes the body by without going through them</summary>
+    public int DirtyChunkCount => _dirtyChunks;
+
+    public void MarkChunkClean(int chunkIndex)
+    {
+        if (!_chunkDirty[chunkIndex]) return;
+
+        _chunkDirty[chunkIndex] = false;
+        _dirtyChunks--;
+    }
+
+    /// <summary>
+    /// Called before the body's voxels change. A renderer whose workers are reading the body puts
+    /// its "stop and wait" here, so that nothing changes under them; null while nobody reads.
+    /// </summary>
+    internal Action? Changing { get; set; }
 
     /// <summary>Voxel coordinate of a sub-chunk's lower corner</summary>
     public (int X, int Y, int Z) ChunkOrigin(int chunkIndex)
@@ -113,18 +157,17 @@ public sealed class VoxelBody
     public int Get(int x, int y, int z)
     {
         if (!InBounds(x, y, z)) return BlockRegistry.Air;
-        return _blocks[Index(x, y, z)];
+        return BlockAt(x, y, z);
     }
 
     public void Set(int x, int y, int z, byte id)
     {
         if (!InBounds(x, y, z)) return;
+        if (BlockAt(x, y, z) == id) return;
 
-        int index = Index(x, y, z);
-        if (_blocks[index] == id) return;
-
-        _blocks[index] = id;
-        _refinements.Remove(index); // a new block starts whole, as in the world
+        Changing?.Invoke();
+        PutBlock(x, y, z, id);
+        Unshape(x, y, z); // a new block starts whole, as in the world
         MarkDirtyAround(x, y, z, x, y, z);
     }
 
@@ -143,17 +186,17 @@ public sealed class VoxelBody
     public void SetRefinement(int x, int y, int z, byte[] field)
     {
         if (!InBounds(x, y, z)) return;
+        if (!BlockRegistry.IsSolid(BlockAt(x, y, z))) return;
 
-        int index = Index(x, y, z);
-        if (!BlockRegistry.IsSolid(_blocks[index])) return;
+        Changing?.Invoke();
 
         if (SubVoxels.IsEmpty(field))
         {
-            _blocks[index] = BlockRegistry.Air;
-            _refinements.Remove(index);
+            PutBlock(x, y, z, BlockRegistry.Air);
+            Unshape(x, y, z);
         }
-        else if (SubVoxels.IsFull(field)) _refinements.Remove(index);
-        else _refinements[index] = field;
+        else if (SubVoxels.IsFull(field)) Unshape(x, y, z);
+        else Shape(x, y, z, field);
 
         MarkDirtyAround(x, y, z, x, y, z);
     }
@@ -165,7 +208,111 @@ public sealed class VoxelBody
         => (index % Size, index / (Size * Size), index / Size % Size);
 
     /// <summary>Remesh everything, for instance because the look changed</summary>
-    public void MarkAllDirty() => Array.Fill(_chunkDirty, true);
+    public void MarkAllDirty()
+    {
+        Array.Fill(_chunkDirty, true);
+        _dirtyChunks = _chunkDirty.Length;
+    }
+
+    /// <summary>
+    /// The blocks of a run of voxels along x, starting at (x, y, z), for the mesher; whatever lies
+    /// outside the grid reads as air. A run is copied sub-chunk by sub-chunk rather than voxel by
+    /// voxel.
+    /// </summary>
+    internal void CopyRow(int x, int y, int z, Span<byte> destination)
+    {
+        if (y < 0 || y >= Size || z < 0 || z >= Size)
+        {
+            destination.Clear();
+            return;
+        }
+
+        int written = 0;
+        while (written < destination.Length)
+        {
+            int at = x + written;
+            int left = destination.Length - written;
+
+            if (at < 0 || at >= Size)
+            {
+                int outside = at < 0 ? Math.Min(-at, left) : left;
+                destination.Slice(written, outside).Clear();
+                written += outside;
+                continue;
+            }
+
+            int count = Math.Min(left, Math.Min(ChunkSize - (at & ChunkMask), Size - at));
+            int part = PartOf(at, y, z);
+            byte[]? blocks = _parts[part];
+            Span<byte> target = destination.Slice(written, count);
+
+            if (blocks == null) target.Fill(_uniform[part]);
+            else blocks.AsSpan(InPart(at, y, z), count).CopyTo(target);
+
+            written += count;
+        }
+    }
+
+    /// <summary>Bytes the body's blocks and shaped voxels take: only sub-chunks in which blocks mix hold an array</summary>
+    public long MemoryBytes => (long)AllocatedParts * ChunkVolume + (long)_refinements.Count * SubVoxels.CellCount;
+
+    /// <summary>Sub-chunks that hold an array rather than one value; what the grid actually costs</summary>
+    internal int AllocatedParts => _allocatedParts;
+
+    /// <summary>
+    /// Does the sub-chunk of this voxel, or one right next to it, hold shaped voxels? Only then
+    /// does a mesher have any to look up among all those of the body.
+    /// </summary>
+    internal bool HasShapesNear(int x, int y, int z)
+    {
+        int chunkX = x >> ChunkShift;
+        int chunkY = y >> ChunkShift;
+        int chunkZ = z >> ChunkShift;
+
+        for (int ny = Math.Max(0, chunkY - 1); ny <= Math.Min(_chunksPerAxis - 1, chunkY + 1); ny++)
+        for (int nz = Math.Max(0, chunkZ - 1); nz <= Math.Min(_chunksPerAxis - 1, chunkZ + 1); nz++)
+        for (int nx = Math.Max(0, chunkX - 1); nx <= Math.Min(_chunksPerAxis - 1, chunkX + 1); nx++)
+            if (_shaped[nx + _chunksPerAxis * (nz + _chunksPerAxis * ny)] > 0) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Can no surface run through the sub-chunk of this voxel? True when it and all the sub-chunks
+    /// around it are one block throughout, without shaped voxels, and alike air or alike solid:
+    /// a mesher has nothing to find there. Outside the grid counts as air.
+    /// </summary>
+    internal bool IsSurfaceFree(int x, int y, int z)
+    {
+        int part = PartOf(x, y, z);
+        if (_parts[part] != null || _shaped[part] > 0) return false;
+
+        bool solid = BlockRegistry.IsSolid(_uniform[part]);
+        int chunkX = x >> ChunkShift;
+        int chunkY = y >> ChunkShift;
+        int chunkZ = z >> ChunkShift;
+
+        for (int dy = -1; dy <= 1; dy++)
+        for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            int nx = chunkX + dx;
+            int ny = chunkY + dy;
+            int nz = chunkZ + dz;
+
+            if (nx < 0 || ny < 0 || nz < 0 || nx >= _chunksPerAxis || ny >= _chunksPerAxis || nz >= _chunksPerAxis)
+            {
+                if (solid) return false; // solid up to the edge of the grid: that edge is a surface
+                continue;
+            }
+
+            int neighbour = nx + _chunksPerAxis * (nz + _chunksPerAxis * ny);
+            if (_parts[neighbour] != null || _shaped[neighbour] > 0) return false;
+            if (BlockRegistry.IsSolid(_uniform[neighbour]) != solid) return false;
+        }
+
+        return true;
+    }
 
     /// <summary>A world point in the body's voxel coordinates (0..Size)</summary>
     public Vector3 ToLocal(Vector3 worldPoint)
@@ -197,10 +344,8 @@ public sealed class VoxelBody
         int y = (int)MathF.Floor(local.Y);
         int z = (int)MathF.Floor(local.Z);
         if (!InBounds(x, y, z)) return false;
-
-        int index = Index(x, y, z);
-        if (!BlockRegistry.IsSolid(_blocks[index])) return false;
-        if (!_refinements.TryGetValue(index, out byte[]? field)) return true;
+        if (!BlockRegistry.IsSolid(BlockAt(x, y, z))) return false;
+        if (!_refinements.TryGetValue(Index(x, y, z), out byte[]? field)) return true;
 
         int sx = Math.Min((int)((local.X - x) * SubVoxels.Divisions), SubVoxels.LowMask);
         int sy = Math.Min((int)((local.Y - y) * SubVoxels.Divisions), SubVoxels.LowMask);
@@ -239,12 +384,11 @@ public sealed class VoxelBody
         for (int z = z0; z <= z1; z++)
         for (int x = x0; x <= x1; x++)
         {
-            int index = Index(x, y, z);
-            if (!BlockRegistry.IsSolid(_blocks[index])) continue;
+            if (!BlockRegistry.IsSolid(BlockAt(x, y, z))) continue;
 
             var corner = new Vector3(x, y, z);
             if (!BoxMeetsCube(center, axisX, axisY, axisZ, corner + new Vector3(0.5f), 0.5f)) continue;
-            if (!_refinements.TryGetValue(index, out byte[]? field)) return true;
+            if (!_refinements.TryGetValue(Index(x, y, z), out byte[]? field)) return true;
 
             // Only the cells of the voxel the box's bounds reach into
             const float cell = SubVoxels.CellSize;
@@ -324,61 +468,126 @@ public sealed class VoxelBody
 
     /// <summary>
     /// A copy of the part of the body inside <paramref name="volume"/>, on the same lattice and in
-    /// the same place, so nothing is resampled, in a grid cut down to what it holds. Voxels the
-    /// volume's faces cut through keep only their inside part, at sub-voxel precision, within
-    /// <paramref name="preciseReach"/> metres of the eye; further out each goes whole to the side
-    /// its centre is on. Null when nothing solid lies inside.
+    /// the same place, so nothing is resampled, in a grid cut down to the sub-chunks that hold
+    /// something. Voxels the volume's faces cut through keep only their inside part, at sub-voxel
+    /// precision, within <paramref name="preciseReach"/> metres of the eye; further out each goes
+    /// whole to the side its centre is on. Null when nothing solid lies inside.
     /// </summary>
     public VoxelBody? CopyInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
-        var kept = new List<Voxel>();
+        var parts = new Dictionary<(int X, int Y, int Z), Part>();
+        var shaped = new List<ShapedVoxel>();
 
-        ForEachSolidIn(volume, preciseReach, (x, y, z, index, fullyInside) =>
+        ForEachPartIn(volume, (int part, int originX, int originY, int originZ, ref RowCutter rows) =>
         {
-            _refinements.TryGetValue(index, out byte[]? field);
+            byte[]? blocks = _parts[part];
+            byte uniform = _uniform[part];
+            bool shapes = _shaped[part] > 0;
+            var place = (originX >> ChunkShift, originY >> ChunkShift, originZ >> ChunkShift);
 
-            if (!fullyInside)
+            // Inside as a whole: the sub-chunk comes along as it is, and one of nothing but rock
+            // stays the single block it was
+            if (rows.Inside && !shapes)
             {
-                field = ClipVoxel(field, volume, x, y, z, keepInside: true);
-                if (SubVoxels.IsEmpty(field)) return;
-                if (SubVoxels.IsFull(field)) field = null;
+                if (blocks == null) parts[place] = new Part(null, uniform);
+                else if (blocks.AsSpan().IndexOfAnyExcept(BlockRegistry.Air) >= 0) parts[place] = new Part((byte[])blocks.Clone(), BlockRegistry.Air);
+                return;
             }
 
-            kept.Add(new Voxel(x, y, z, _blocks[index], field));
+            byte[]? copy = null;
+
+            rows.Walk(
+                (x, y, z, count) =>
+                {
+                    int at = InPart(x, y, z);
+
+                    if (blocks == null)
+                    {
+                        Array.Fill(copy ??= new byte[ChunkVolume], uniform, at, count);
+                    }
+                    else
+                    {
+                        if (blocks.AsSpan(at, count).IndexOfAnyExcept(BlockRegistry.Air) < 0) return;
+                        Array.Copy(blocks, at, copy ??= new byte[ChunkVolume], at, count);
+                    }
+
+                    if (!shapes) return;
+
+                    for (int i = 0; i < count; i++)
+                        if (_refinements.TryGetValue(Index(originX + x + i, originY + y, originZ + z), out byte[]? field))
+                            shaped.Add(new ShapedVoxel(originX + x + i, originY + y, originZ + z, field));
+                },
+                (x, y, z) =>
+                {
+                    int at = InPart(x, y, z);
+                    byte id = blocks != null ? blocks[at] : uniform;
+                    if (!BlockRegistry.IsSolid(id)) return;
+
+                    (int gridX, int gridY, int gridZ) = (originX + x, originY + y, originZ + z);
+                    byte[]? field = null;
+                    if (shapes) _refinements.TryGetValue(Index(gridX, gridY, gridZ), out field);
+
+                    Vector3 center = ToWorld(new Vector3(gridX + 0.5f, gridY + 0.5f, gridZ + 0.5f));
+                    if (VolumeCut.WholeBeyondReach(volume, center, preciseReach, out bool inside))
+                    {
+                        if (!inside) return;
+                    }
+                    else
+                    {
+                        field = ClipVoxel(field, volume, gridX, gridY, gridZ, keepInside: true);
+                        if (SubVoxels.IsEmpty(field)) return;
+                        if (SubVoxels.IsFull(field)) field = null;
+                    }
+
+                    (copy ??= new byte[ChunkVolume])[at] = id;
+                    if (field != null) shaped.Add(new ShapedVoxel(gridX, gridY, gridZ, field));
+                });
+
+            if (copy != null) parts[place] = new Part(copy, BlockRegistry.Air);
         });
 
-        return kept.Count == 0 ? null : Cropped(Name, kept, this);
+        return FromParts(Name, parts, shaped, this);
     }
 
-    /// <summary>A voxel on its way into a new body: coordinates in the grid it came from, material and sub-voxel shape</summary>
-    internal readonly record struct Voxel(int X, int Y, int Z, byte Id, byte[]? Field);
+    /// <summary>A sub-chunk on its way into a new body: its blocks, or null and the one block it consists of</summary>
+    internal readonly record struct Part(byte[]? Blocks, byte Uniform);
+
+    /// <summary>A shaped voxel on its way into a new body: where it sat in the grid it came from, and its sub-voxel field</summary>
+    internal readonly record struct ShapedVoxel(int X, int Y, int Z, byte[] Field);
 
     /// <summary>
-    /// A body of just <paramref name="voxels"/>, in the smallest grid that holds them. They keep
-    /// their lattice, their place and their colours: <paramref name="source"/> is the body they
-    /// came from, or null for the world, whose lattice is its axes at one metre.
+    /// A body made of whole sub-chunks: <paramref name="parts"/> by their place in the grid they
+    /// came from, counted in sub-chunks, each laid out like a sub-chunk of a body, and the shaped
+    /// voxels among them. The new grid is the smallest cube of sub-chunks that holds them all, on
+    /// the same lattice, in the same place and with the same colours. <paramref name="source"/>
+    /// is the body they came from, or null for the world, whose lattice is its axes at one metre.
+    /// Null when there are no parts.
     /// </summary>
-    internal static VoxelBody Cropped(string name, IReadOnlyList<Voxel> voxels, VoxelBody? source)
+    internal static VoxelBody? FromParts(string name, Dictionary<(int X, int Y, int Z), Part> parts,
+        List<ShapedVoxel> shaped, VoxelBody? source)
     {
+        if (parts.Count == 0) return null;
+
         var min = (X: int.MaxValue, Y: int.MaxValue, Z: int.MaxValue);
         var max = (X: int.MinValue, Y: int.MinValue, Z: int.MinValue);
-        foreach (Voxel voxel in voxels)
+        foreach ((int x, int y, int z) in parts.Keys)
         {
-            min = (Math.Min(min.X, voxel.X), Math.Min(min.Y, voxel.Y), Math.Min(min.Z, voxel.Z));
-            max = (Math.Max(max.X, voxel.X), Math.Max(max.Y, voxel.Y), Math.Max(max.Z, voxel.Z));
+            min = (Math.Min(min.X, x), Math.Min(min.Y, y), Math.Min(min.Z, z));
+            max = (Math.Max(max.X, x), Math.Max(max.Y, y), Math.Max(max.Z, z));
         }
 
-        int extent = Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)) + 1;
-        int size = (extent + ChunkSize - 1) / ChunkSize * ChunkSize;
+        int chunks = Math.Max(max.X - min.X, Math.Max(max.Y - min.Y, max.Z - min.Z)) + 1;
+        int size = chunks * ChunkSize;
+        var origin = (X: min.X * ChunkSize, Y: min.Y * ChunkSize, Z: min.Z * ChunkSize);
 
-        // The new grid's centre, in the coordinates the voxels came with
-        Vector3 centre = new Vector3(min.X, min.Y, min.Z) + new Vector3(size * 0.5f);
+        // The new grid's centre, in the coordinates the parts came with
+        Vector3 centre = new Vector3(origin.X, origin.Y, origin.Z) + new Vector3(size * 0.5f);
 
         VoxelBody body = source == null
             ? new VoxelBody(name, size, 1f)
             {
                 Position = centre,
-                ColorOrigin = min,
+                ColorOrigin = origin,
                 WorldShade = true,
             }
             : new VoxelBody(name, size, source.VoxelScale, source.SpinSpeed)
@@ -386,16 +595,22 @@ public sealed class VoxelBody
                 Position = source.ToWorld(centre),
                 Spin = source.Spin,
                 Orientation = source.Orientation,
-                ColorOrigin = (source.ColorOrigin.X + min.X, source.ColorOrigin.Y + min.Y, source.ColorOrigin.Z + min.Z),
+                ColorOrigin = (source.ColorOrigin.X + origin.X, source.ColorOrigin.Y + origin.Y, source.ColorOrigin.Z + origin.Z),
                 WorldShade = source.WorldShade,
             };
 
-        foreach (Voxel voxel in voxels)
+        foreach (((int x, int y, int z), Part taken) in parts)
         {
-            int index = body.Index(voxel.X - min.X, voxel.Y - min.Y, voxel.Z - min.Z);
-            body._blocks[index] = voxel.Id;
-            if (voxel.Field != null) body._refinements[index] = voxel.Field;
+            int part = x - min.X + chunks * (z - min.Z + chunks * (y - min.Y));
+            body._parts[part] = taken.Blocks;
+            body._uniform[part] = taken.Uniform;
+            if (taken.Blocks != null) body._allocatedParts++;
+
+            body.Compact(part);
         }
+
+        foreach (ShapedVoxel voxel in shaped)
+            body.Shape(voxel.X - origin.X, voxel.Y - origin.Y, voxel.Z - origin.Z, voxel.Field);
 
         return body;
     }
@@ -409,49 +624,97 @@ public sealed class VoxelBody
     public int CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
         int changed = 0;
-        var low = (X: int.MaxValue, Y: int.MaxValue, Z: int.MaxValue);
-        var high = (X: int.MinValue, Y: int.MinValue, Z: int.MinValue);
+        bool announced = false;
 
-        ForEachSolidIn(volume, preciseReach, (x, y, z, index, fullyInside) =>
+        ForEachPartIn(volume, (int part, int originX, int originY, int originZ, ref RowCutter rows) =>
         {
-            changed++;
-            low = (Math.Min(low.X, x), Math.Min(low.Y, y), Math.Min(low.Z, z));
-            high = (Math.Max(high.X, x), Math.Max(high.Y, y), Math.Max(high.Z, z));
-
-            if (!fullyInside)
+            if (!announced)
             {
-                _refinements.TryGetValue(index, out byte[]? existing);
-                byte[] field = ClipVoxel(existing, volume, x, y, z, keepInside: false);
-
-                if (SubVoxels.IsFull(field))
-                {
-                    _refinements.Remove(index);
-                    return;
-                }
-
-                if (!SubVoxels.IsEmpty(field))
-                {
-                    _refinements[index] = field;
-                    return;
-                }
+                Changing?.Invoke();
+                announced = true;
             }
 
-            _blocks[index] = BlockRegistry.Air;
-            _refinements.Remove(index);
+            // Inside as a whole: the sub-chunk goes in one step, however many voxels it holds
+            if (rows.Inside)
+            {
+                int cleared = ClearPart(part);
+                if (cleared == 0) return;
+
+                changed += cleared;
+                MarkDirtyAround(originX, originY, originZ, originX + ChunkMask, originY + ChunkMask, originZ + ChunkMask);
+                return;
+            }
+
+            // What changed in this sub-chunk; one box around the whole carve would have a body a
+            // kilometre long remesh its every sub-chunk for a cut through one end
+            int before = changed;
+            var low = (X: int.MaxValue, Y: int.MaxValue, Z: int.MaxValue);
+            var high = (X: int.MinValue, Y: int.MinValue, Z: int.MinValue);
+
+            rows.Walk(
+                (x, y, z, count) =>
+                {
+                    (int gridX, int gridY, int gridZ) = (originX + x, originY + y, originZ + z);
+
+                    int cleared = ClearRun(part, gridX, gridY, gridZ, count);
+                    if (cleared == 0) return;
+
+                    changed += cleared;
+                    low = (Math.Min(low.X, gridX), Math.Min(low.Y, gridY), Math.Min(low.Z, gridZ));
+                    high = (Math.Max(high.X, gridX + count - 1), Math.Max(high.Y, gridY), Math.Max(high.Z, gridZ));
+                },
+                (x, y, z) =>
+                {
+                    (int gridX, int gridY, int gridZ) = (originX + x, originY + y, originZ + z);
+                    if (!BlockRegistry.IsSolid(BlockAt(gridX, gridY, gridZ))) return;
+
+                    Vector3 center = ToWorld(new Vector3(gridX + 0.5f, gridY + 0.5f, gridZ + 0.5f));
+                    bool whole = VolumeCut.WholeBeyondReach(volume, center, preciseReach, out bool inside);
+                    if (whole && !inside) return;
+
+                    changed++;
+                    low = (Math.Min(low.X, gridX), Math.Min(low.Y, gridY), Math.Min(low.Z, gridZ));
+                    high = (Math.Max(high.X, gridX), Math.Max(high.Y, gridY), Math.Max(high.Z, gridZ));
+
+                    if (!whole)
+                    {
+                        _refinements.TryGetValue(Index(gridX, gridY, gridZ), out byte[]? existing);
+                        byte[] rest = ClipVoxel(existing, volume, gridX, gridY, gridZ, keepInside: false);
+
+                        if (SubVoxels.IsFull(rest))
+                        {
+                            Unshape(gridX, gridY, gridZ);
+                            return;
+                        }
+
+                        if (!SubVoxels.IsEmpty(rest))
+                        {
+                            Shape(gridX, gridY, gridZ, rest);
+                            return;
+                        }
+                    }
+
+                    PutBlock(gridX, gridY, gridZ, BlockRegistry.Air);
+                    Unshape(gridX, gridY, gridZ);
+                });
+
+            if (changed == before) return;
+
+            // A sub-chunk the carve emptied goes back to costing nothing
+            Compact(part);
+            MarkDirtyAround(low.X, low.Y, low.Z, high.X, high.Y, high.Z);
         });
 
-        if (changed > 0) MarkDirtyAround(low.X, low.Y, low.Z, high.X, high.Y, high.Z);
         return changed;
     }
 
-    private delegate void SolidVoxel(int x, int y, int z, int index, bool fullyInside);
+    private delegate void PartInVolume(int part, int originX, int originY, int originZ, ref RowCutter rows);
 
     /// <summary>
-    /// Every solid voxel that reaches into the volume, and whether it lies inside entirely. A voxel
-    /// on a face further than <paramref name="preciseReach"/> from the eye counts as entirely
-    /// inside or not there at all, by <see cref="VolumeCut.WholeBeyondReach"/>.
+    /// Every sub-chunk with something solid in it that the volume reaches into: its index, the
+    /// voxel coordinate of its lower corner, and its rows sorted against the volume.
     /// </summary>
-    private void ForEachSolidIn(FrustumVolume volume, float preciseReach, SolidVoxel visit)
+    private void ForEachPartIn(FrustumVolume volume, PartInVolume visit)
     {
         // A body the volume does not come near is not worth walking through
         if (volume.SignedDistance(Position) < -BoundingRadius) return;
@@ -459,28 +722,84 @@ public sealed class VoxelBody
         if (Vector3.DistanceSquared(nearest, Position) > BoundingRadius * BoundingRadius) return;
 
         (Vector3 min, Vector3 max) = LocalBounds(volume.Corners);
+
+        Vector3 stepX = DirectionToWorld(Vector3.UnitX) * VoxelScale;
+        Vector3 stepY = DirectionToWorld(Vector3.UnitY) * VoxelScale;
+        Vector3 stepZ = DirectionToWorld(Vector3.UnitZ) * VoxelScale;
         float margin = VolumeCut.HalfDiagonal * VoxelScale;
+        Span<float> scratch = stackalloc float[RowCutter.ScratchLength];
 
-        for (int y = (int)MathF.Floor(min.Y); y <= (int)MathF.Floor(max.Y); y++)
-        for (int z = (int)MathF.Floor(min.Z); z <= (int)MathF.Floor(max.Z); z++)
-        for (int x = (int)MathF.Floor(min.X); x <= (int)MathF.Floor(max.X); x++)
+        for (int chunkY = (int)min.Y >> ChunkShift; chunkY <= (int)max.Y >> ChunkShift; chunkY++)
+        for (int chunkZ = (int)min.Z >> ChunkShift; chunkZ <= (int)max.Z >> ChunkShift; chunkZ++)
+        for (int chunkX = (int)min.X >> ChunkShift; chunkX <= (int)max.X >> ChunkShift; chunkX++)
         {
-            int index = Index(x, y, z);
-            if (!BlockRegistry.IsSolid(_blocks[index])) continue;
+            int part = chunkX + _chunksPerAxis * (chunkZ + _chunksPerAxis * chunkY);
+            if (_parts[part] == null && !BlockRegistry.IsSolid(_uniform[part])) continue;
 
-            Vector3 center = ToWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
-            float distance = volume.SignedDistance(center);
-            if (distance < -margin) continue;
+            (int x, int y, int z) = (chunkX * ChunkSize, chunkY * ChunkSize, chunkZ * ChunkSize);
+            Vector3 first = ToWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
 
-            bool fullyInside = distance > margin;
-            if (!fullyInside && VolumeCut.WholeBeyondReach(volume, center, distance, preciseReach, out bool inside))
+            var rows = new RowCutter(volume, first, stepX, stepY, stepZ, ChunkSize, margin, scratch);
+            if (!rows.Outside) visit(part, x, y, z, ref rows);
+        }
+    }
+
+    /// <summary>Turns a whole sub-chunk to air, shapes and all, without touching its voxels one by one. Returns how many were solid.</summary>
+    private int ClearPart(int part)
+    {
+        byte[]? blocks = _parts[part];
+        int solid = blocks == null
+            ? BlockRegistry.IsSolid(_uniform[part]) ? ChunkVolume : 0
+            : ChunkVolume - blocks.AsSpan().Count(BlockRegistry.Air);
+
+        if (blocks != null) _allocatedParts--;
+        _parts[part] = null;
+        _uniform[part] = BlockRegistry.Air;
+
+        if (_shaped[part] > 0)
+        {
+            foreach (int index in _refinements.Keys.ToArray())
             {
-                if (!inside) continue;
-                fullyInside = true;
+                (int x, int y, int z) = Coordinates(index);
+                if (PartOf(x, y, z) == part) _refinements.Remove(index);
             }
 
-            visit(x, y, z, index, fullyInside);
+            _shaped[part] = 0;
         }
+
+        return solid;
+    }
+
+    /// <summary>
+    /// Turns a run of voxels along x inside one sub-chunk to air, shapes and all. Returns how many
+    /// of them were solid; none, and nothing is allocated for it.
+    /// </summary>
+    private int ClearRun(int part, int x, int y, int z, int count)
+    {
+        byte[]? blocks = _parts[part];
+        int start = InPart(x, y, z);
+        int solid;
+
+        if (blocks == null)
+        {
+            if (!BlockRegistry.IsSolid(_uniform[part])) return 0;
+
+            blocks = Materialize(part);
+            solid = count;
+        }
+        else
+        {
+            solid = count - blocks.AsSpan(start, count).Count(BlockRegistry.Air);
+            if (solid == 0) return 0;
+        }
+
+        Array.Clear(blocks, start, count);
+
+        if (_shaped[part] > 0)
+            for (int i = 0; i < count; i++)
+                Unshape(x + i, y, z);
+
+        return solid;
     }
 
     private byte[] ClipVoxel(byte[]? field, FrustumVolume volume, int x, int y, int z, bool keepInside)
@@ -527,19 +846,20 @@ public sealed class VoxelBody
         int removed = 0;
         watchedRemoved = 0;
 
+        Changing?.Invoke();
+
         for (int y = minY; y <= maxY; y++)
         for (int z = minZ; z <= maxZ; z++)
         for (int x = minX; x <= maxX; x++)
         {
-            int index = Index(x, y, z);
-            byte block = _blocks[index];
+            byte block = BlockAt(x, y, z);
             if (!BlockRegistry.IsSolid(block)) continue;
 
             var voxelCenter = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
             if (Vector3.DistanceSquared(voxelCenter, center) > radius * radius) continue;
 
-            _blocks[index] = BlockRegistry.Air;
-            _refinements.Remove(index);
+            PutBlock(x, y, z, BlockRegistry.Air);
+            Unshape(x, y, z);
             removed++;
             if (block == watchMaterial) watchedRemoved++;
 
@@ -550,11 +870,42 @@ public sealed class VoxelBody
         return removed;
     }
 
+    /// <summary>
+    /// Is no solid voxel left? Told from the sub-chunks rather than by counting voxels: a carve
+    /// lets go of every sub-chunk it emptied, so as a rule there is nothing to look through.
+    /// </summary>
+    public bool IsEmpty
+    {
+        get
+        {
+            for (int part = 0; part < _parts.Length; part++)
+            {
+                byte[]? blocks = _parts[part];
+
+                if (blocks == null ? BlockRegistry.IsSolid(_uniform[part]) : blocks.AsSpan().IndexOfAnyExcept(BlockRegistry.Air) >= 0)
+                    return false;
+            }
+
+            return true;
+        }
+    }
+
     public int CountSolid()
     {
         int solid = 0;
-        foreach (byte block in _blocks)
-            if (BlockRegistry.IsSolid(block)) solid++;
+
+        for (int part = 0; part < _parts.Length; part++)
+        {
+            byte[]? blocks = _parts[part];
+            if (blocks == null)
+            {
+                if (BlockRegistry.IsSolid(_uniform[part])) solid += ChunkVolume;
+                continue;
+            }
+
+            foreach (byte block in blocks)
+                if (BlockRegistry.IsSolid(block)) solid++;
+        }
 
         return solid;
     }
@@ -566,6 +917,8 @@ public sealed class VoxelBody
     /// </summary>
     public void FillSphere(float radiusVoxels, byte crust, byte core, int seed, float roughness = 0.12f, int crustDepth = 4)
     {
+        Changing?.Invoke();
+
         SurfaceRadius = radiusVoxels * VoxelScale;
         CoreRadius = MathF.Max(0f, (radiusVoxels - crustDepth) * VoxelScale);
 
@@ -582,9 +935,14 @@ public sealed class VoxelBody
         float deepestSurface = radiusVoxels * (1f - bumpLimit);
         float highestSurface = radiusVoxels * (1f + bumpLimit);
 
-        Parallel.For(0, Size, y =>
+        // One row of sub-chunks per task, so every sub-chunk is written by a single thread
+        Parallel.For(0, _chunksPerAxis * _chunksPerAxis, strip =>
         {
-            for (int z = 0; z < Size; z++)
+            int firstY = strip / _chunksPerAxis * ChunkSize;
+            int firstZ = strip % _chunksPerAxis * ChunkSize;
+
+            for (int y = firstY; y < firstY + ChunkSize; y++)
+            for (int z = firstZ; z < firstZ + ChunkSize; z++)
             for (int x = 0; x < Size; x++)
             {
                 var voxel = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
@@ -594,7 +952,7 @@ public sealed class VoxelBody
 
                 if (distance <= deepestSurface - crustDepth)
                 {
-                    _blocks[Index(x, y, z)] = core;
+                    PutBlock(x, y, z, core);
                     continue;
                 }
 
@@ -608,11 +966,14 @@ public sealed class VoxelBody
 
                 if (distance > surface) continue;
 
-                _blocks[Index(x, y, z)] = distance > surface - crustDepth ? crust : core;
+                PutBlock(x, y, z, distance > surface - crustDepth ? crust : core);
             }
         });
 
-        Array.Fill(_chunkDirty, true);
+        // Deep down the sub-chunks came out as nothing but core, and those need no array
+        for (int part = 0; part < _parts.Length; part++) Compact(part);
+
+        MarkAllDirty();
     }
 
     // A voxel on a chunk border also changes the faces of the neighbouring chunk, so the range is
@@ -629,11 +990,84 @@ public sealed class VoxelBody
         for (int cy = cy0; cy <= cy1; cy++)
         for (int cz = cz0; cz <= cz1; cz++)
         for (int cx = cx0; cx <= cx1; cx++)
-            _chunkDirty[cx + _chunksPerAxis * (cz + _chunksPerAxis * cy)] = true;
+        {
+            int chunk = cx + _chunksPerAxis * (cz + _chunksPerAxis * cy);
+            if (_chunkDirty[chunk]) continue;
+
+            _chunkDirty[chunk] = true;
+            _dirtyChunks++;
+        }
     }
 
     private bool InBounds(int x, int y, int z)
         => x >= 0 && x < Size && y >= 0 && y < Size && z >= 0 && z < Size;
 
     private int Index(int x, int y, int z) => x + Size * (z + Size * y);
+
+    /// <summary>The sub-chunk a voxel inside the grid lies in</summary>
+    private int PartOf(int x, int y, int z)
+        => (x >> ChunkShift) + _chunksPerAxis * ((z >> ChunkShift) + _chunksPerAxis * (y >> ChunkShift));
+
+    /// <summary>Where a voxel sits in its sub-chunk's array</summary>
+    private static int InPart(int x, int y, int z)
+        => (x & ChunkMask) + ChunkSize * ((z & ChunkMask) + ChunkSize * (y & ChunkMask));
+
+    /// <summary>The block of a voxel inside the grid</summary>
+    private byte BlockAt(int x, int y, int z)
+    {
+        int part = PartOf(x, y, z);
+        byte[]? blocks = _parts[part];
+        return blocks == null ? _uniform[part] : blocks[InPart(x, y, z)];
+    }
+
+    private void PutBlock(int x, int y, int z, byte id)
+    {
+        int part = PartOf(x, y, z);
+        byte[]? blocks = _parts[part];
+
+        if (blocks == null)
+        {
+            if (_uniform[part] == id) return; // already that block, nothing to allocate for
+            blocks = Materialize(part);
+        }
+
+        blocks[InPart(x, y, z)] = id;
+    }
+
+    private byte[] Materialize(int part)
+    {
+        var blocks = new byte[ChunkVolume];
+        if (_uniform[part] != BlockRegistry.Air) Array.Fill(blocks, _uniform[part]);
+
+        _parts[part] = blocks;
+        _allocatedParts++;
+        return blocks;
+    }
+
+    /// <summary>Lets go of a sub-chunk's array once every block in it is the same</summary>
+    private void Compact(int part)
+    {
+        byte[]? blocks = _parts[part];
+        if (blocks == null) return;
+
+        byte first = blocks[0];
+        if (blocks.AsSpan().IndexOfAnyExcept(first) >= 0) return;
+
+        _parts[part] = null;
+        _uniform[part] = first;
+        _allocatedParts--;
+    }
+
+    private void Shape(int x, int y, int z, byte[] field)
+    {
+        int index = Index(x, y, z);
+        if (!_refinements.ContainsKey(index)) _shaped[PartOf(x, y, z)]++;
+
+        _refinements[index] = field;
+    }
+
+    private void Unshape(int x, int y, int z)
+    {
+        if (_refinements.Remove(Index(x, y, z))) _shaped[PartOf(x, y, z)]--;
+    }
 }

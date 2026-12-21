@@ -109,7 +109,10 @@ public sealed class VoxelTerrainScene : IDisposable
     private readonly int _maxViewDistance;
 
     private readonly List<VoxelBody> _bodies = new();
-    private readonly VoxelBodyRenderer _bodyRenderer = new();
+
+    // Pieces of terrain can be a kilometre long, and a mode switch remeshes all of them at once:
+    // that is work for the renderer's workers, not for the frame
+    private readonly VoxelBodyRenderer _bodyRenderer = new() { BackgroundRebuilds = true };
 
     /// <summary>A light that travels with the camera: a lantern, a headlamp. Null for none.</summary>
     public PointLight? HeadLight { get; set; }
@@ -170,6 +173,12 @@ public sealed class VoxelTerrainScene : IDisposable
 
     /// <summary>Free voxel bodies standing in the world: lit like it, meshed in its mode and solid to the player</summary>
     public IReadOnlyList<VoxelBody> Bodies => _bodies;
+
+    /// <summary>Triangles in the meshes of all bodies, in the world or being prepared for it</summary>
+    public long BodyTriangles => _bodyRenderer.Triangles;
+
+    /// <summary>Bytes the meshes of all bodies take on the GPU</summary>
+    public long BodyGpuBytes => _bodyRenderer.GpuBytes;
 
     /// <summary>The three voxel modes; switching remeshes the world but never touches its data</summary>
     public TerrainMode Mode
@@ -616,7 +625,7 @@ public sealed class VoxelTerrainScene : IDisposable
             {
                 var reach = new Vector3(body.BoundingRadius);
                 if (frustum.Intersects(body.Position - reach, body.Position + reach))
-                    _bodyRenderer.Draw(body, _shader);
+                    _bodyRenderer.Draw(body, _shader, frustum, Camera.Position, fogEnd + Chunk.Size);
             }
         }
 

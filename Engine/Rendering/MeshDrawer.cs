@@ -38,15 +38,26 @@ public static class MeshDrawer
 
     public static void Draw(GpuMesh mesh, Matrix4x4 transform)
     {
+        SetTransform(transform);
+        mesh.Draw();
+    }
+
+    /// <summary>
+    /// Sets the transform for the meshes drawn next through <see cref="Draw(GpuMesh)"/>. The
+    /// sub-chunks of a body all share one, and a large body has a thousand of them in view.
+    /// </summary>
+    public static void SetTransform(Matrix4x4 transform)
+    {
         if (!_active) throw new InvalidOperationException("MeshDrawer.Begin has to run before Draw");
 
         Matrix4x4 model = Raymath.MatrixMultiply(transform, _rlglTransform);
 
         Rlgl.SetUniformMatrix(_locMvp, Raymath.MatrixMultiply(model, _viewProjection));
         if (_locModel >= 0) Rlgl.SetUniformMatrix(_locModel, model);
-
-        mesh.Draw();
     }
+
+    /// <summary>Draws a mesh with the transform <see cref="SetTransform"/> set last</summary>
+    public static void Draw(GpuMesh mesh) => mesh.Draw();
 
     public static void End()
     {

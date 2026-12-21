@@ -10,31 +10,84 @@ public partial class VoxelWorld
 {
     /// <summary>
     /// Copies what lies inside <paramref name="volume"/> into a free body, voxel for voxel: the
-    /// body's grid is the world's grid moved and cut down to what it holds, so nothing is
-    /// resampled, and it keeps the colours it had here. Blocks the volume's faces cut through keep
-    /// only their inside part, at sub-voxel precision, within <paramref name="preciseReach"/>
-    /// metres of the eye; further out each goes whole to the side its centre is on. Null when
-    /// nothing solid was inside, or nothing there was loaded.
+    /// body's grid is the world's grid moved and cut down to the slabs that hold something, so
+    /// nothing is resampled, and it keeps the colours it had here. Blocks the volume's faces cut
+    /// through keep only their inside part, at sub-voxel precision, within
+    /// <paramref name="preciseReach"/> metres of the eye; further out each goes whole to the side
+    /// its centre is on. Null when nothing solid was inside, or nothing there was loaded.
     /// </summary>
     public VoxelBody? CopyInside(FrustumVolume volume, string name, float preciseReach = float.PositiveInfinity)
     {
-        if (!TryGetRange(volume, out (int X, int Y, int Z) min, out (int X, int Y, int Z) max)) return null;
+        var parts = new Dictionary<(int X, int Y, int Z), VoxelBody.Part>();
+        var shaped = new List<VoxelBody.ShapedVoxel>();
 
-        var kept = new List<VoxelBody.Voxel>();
-
-        ForEachSolidIn(volume, min, max, preciseReach, (x, y, z, _, id, field, fullyInside) =>
+        ForEachSlabIn(volume, (Chunk chunk, ChunkCoord coord, int slab, ref RowCutter rows) =>
         {
-            if (!fullyInside)
+            byte[]? blocks = chunk.SlabBlocks(slab, out byte uniform);
+            bool shapes = chunk.RefinementCount > 0;
+            (int originX, int originY, int originZ) = (coord.X * Chunk.Size, slab * Chunk.SlabHeight, coord.Z * Chunk.Size);
+
+            // Inside as a whole: the slab comes along as it is, and one of nothing but rock stays
+            // the single block it was. Deep photographs are mostly such slabs.
+            if (rows.Inside && !shapes)
             {
-                field = ClipBlock(field, volume, x, y, z, keepInside: true);
-                if (SubVoxels.IsEmpty(field)) return;
-                if (SubVoxels.IsFull(field)) field = null;
+                if (blocks == null) parts[(coord.X, slab, coord.Z)] = new VoxelBody.Part(null, uniform);
+                else if (blocks.AsSpan().IndexOfAnyExcept(BlockRegistry.Air) >= 0) parts[(coord.X, slab, coord.Z)] = new VoxelBody.Part((byte[])blocks.Clone(), BlockRegistry.Air);
+                return;
             }
 
-            kept.Add(new VoxelBody.Voxel(x, y, z, (byte)id, field));
+            byte[]? copy = null;
+
+            rows.Walk(
+                (x, y, z, count) =>
+                {
+                    int at = SlabOffset(x, y, z);
+
+                    if (blocks == null)
+                    {
+                        Array.Fill(copy ??= new byte[SlabVolume], uniform, at, count);
+                    }
+                    else
+                    {
+                        if (blocks.AsSpan(at, count).IndexOfAnyExcept(BlockRegistry.Air) < 0) return;
+                        Array.Copy(blocks, at, copy ??= new byte[SlabVolume], at, count);
+                    }
+
+                    if (!shapes) return;
+
+                    for (int i = 0; i < count; i++)
+                        if (chunk.TryGetRefinement(x + i, originY + y, z, Height, out byte[] field))
+                            shaped.Add(new VoxelBody.ShapedVoxel(originX + x + i, originY + y, originZ + z, field));
+                },
+                (x, y, z) =>
+                {
+                    int at = SlabOffset(x, y, z);
+                    byte id = blocks != null ? blocks[at] : uniform;
+                    if (!BlockRegistry.IsSolid(id)) return;
+
+                    (int worldX, int worldY, int worldZ) = (originX + x, originY + y, originZ + z);
+                    byte[]? field = shapes && chunk.TryGetRefinement(x, worldY, z, Height, out byte[] stored) ? stored : null;
+
+                    var center = new Vector3(worldX + 0.5f, worldY + 0.5f, worldZ + 0.5f);
+                    if (VolumeCut.WholeBeyondReach(volume, center, preciseReach, out bool inside))
+                    {
+                        if (!inside) return;
+                    }
+                    else
+                    {
+                        field = ClipBlock(field, volume, worldX, worldY, worldZ, keepInside: true);
+                        if (SubVoxels.IsEmpty(field)) return;
+                        if (SubVoxels.IsFull(field)) field = null;
+                    }
+
+                    (copy ??= new byte[SlabVolume])[at] = id;
+                    if (field != null) shaped.Add(new VoxelBody.ShapedVoxel(worldX, worldY, worldZ, field));
+                });
+
+            if (copy != null) parts[(coord.X, slab, coord.Z)] = new VoxelBody.Part(copy, BlockRegistry.Air);
         });
 
-        return kept.Count == 0 ? null : VoxelBody.Cropped(name, kept, source: null);
+        return VoxelBody.FromParts(name, parts, shaped, source: null);
     }
 
     /// <summary>
@@ -44,21 +97,58 @@ public partial class VoxelWorld
     /// </summary>
     public bool CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
-        if (!TryGetRange(volume, out (int X, int Y, int Z) min, out (int X, int Y, int Z) max)) return false;
-
         var touched = new Dictionary<ChunkCoord, (int Low, int High)>();
 
-        ForEachSolidIn(volume, min, max, preciseReach, (x, y, z, chunk, _, field, fullyInside) =>
+        ForEachSlabIn(volume, (Chunk chunk, ChunkCoord coord, int slab, ref RowCutter rows) =>
         {
-            var (coord, lx, lz) = WorldToChunk(x, z);
+            (int originX, int originY, int originZ) = (coord.X * Chunk.Size, slab * Chunk.SlabHeight, coord.Z * Chunk.Size);
+            int low = int.MaxValue;
+            int high = int.MinValue;
 
-            byte[]? rest = fullyInside ? null : ClipBlock(field, volume, x, y, z, keepInside: false);
-            if (rest == null || SubVoxels.IsEmpty(rest)) chunk.SetLocal(lx, y, lz, BlockRegistry.Air, Height);
-            else chunk.SetRefinement(lx, y, lz, rest, Height); // a full field removes the entry itself
+            // Inside as a whole: the slab goes in one step
+            if (rows.Inside)
+            {
+                if (chunk.ClearSlab(slab)) (low, high) = (originY, originY + Chunk.SlabHeight - 1);
+            }
+            else rows.Walk(
+                (x, y, z, count) =>
+                {
+                    if (!chunk.ClearRun(x, originY + y, z, count)) return;
+
+                    low = Math.Min(low, originY + y);
+                    high = Math.Max(high, originY + y);
+                },
+                (x, y, z) =>
+                {
+                    (int worldX, int worldY, int worldZ) = (originX + x, originY + y, originZ + z);
+                    if (!BlockRegistry.IsSolid(chunk.GetLocal(x, worldY, z, Height))) return;
+
+                    var center = new Vector3(worldX + 0.5f, worldY + 0.5f, worldZ + 0.5f);
+                    bool whole = VolumeCut.WholeBeyondReach(volume, center, preciseReach, out bool inside);
+                    if (whole && !inside) return;
+
+                    byte[]? rest = null;
+                    if (!whole)
+                    {
+                        byte[]? field = chunk.TryGetRefinement(x, worldY, z, Height, out byte[] stored) ? stored : null;
+                        rest = ClipBlock(field, volume, worldX, worldY, worldZ, keepInside: false);
+                    }
+
+                    if (rest == null || SubVoxels.IsEmpty(rest)) chunk.SetLocal(x, worldY, z, BlockRegistry.Air, Height);
+                    else chunk.SetRefinement(x, worldY, z, rest, Height); // a full field removes the entry itself
+
+                    low = Math.Min(low, worldY);
+                    high = Math.Max(high, worldY);
+                });
+
+            if (low > high) return;
+
+            // A slab the carve emptied goes back to costing nothing
+            chunk.CompactSlab(slab);
 
             touched[coord] = touched.TryGetValue(coord, out var range)
-                ? (Math.Min(range.Low, y), Math.Max(range.High, y))
-                : (y, y);
+                ? (Math.Min(range.Low, low), Math.Max(range.High, high))
+                : (low, high);
         });
 
         // One event per column instead of one per block. The neighbours come along because face
@@ -71,39 +161,39 @@ public partial class VoxelWorld
         return touched.Count > 0;
     }
 
-    private delegate void SolidBlock(int x, int y, int z, Chunk chunk, int id, byte[]? field, bool fullyInside);
+    /// <summary>Blocks in a slab of a chunk, which is a cube: as many rows as a chunk is wide</summary>
+    private const int SlabVolume = Chunk.Size * Chunk.SlabHeight * Chunk.Size;
+
+    /// <summary>Where a block sits in its slab's array, from its place in the chunk and its row in the slab</summary>
+    private static int SlabOffset(int x, int rowInSlab, int z) => x + Chunk.Size * (z + Chunk.Size * rowInSlab);
+
+    private delegate void SlabInVolume(Chunk chunk, ChunkCoord coord, int slab, ref RowCutter rows);
 
     /// <summary>
-    /// Every loaded solid block that reaches into the volume, and whether it lies inside entirely.
-    /// A block on a face further than <paramref name="preciseReach"/> from the eye counts as
-    /// entirely inside or not there at all, by <see cref="VolumeCut.WholeBeyondReach"/>.
+    /// Every loaded slab with something solid in it that the volume reaches into, with its rows
+    /// sorted against the volume. A slab is the unit because it is a cube of the world's grid
+    /// with an array of its own, or none at all: rows are copied and cleared straight in it.
     /// </summary>
-    private void ForEachSolidIn(FrustumVolume volume, (int X, int Y, int Z) min, (int X, int Y, int Z) max, float preciseReach, SolidBlock visit)
+    private void ForEachSlabIn(FrustumVolume volume, SlabInVolume visit)
     {
-        for (int x = min.X; x <= max.X; x++)
-        for (int z = min.Z; z <= max.Z; z++)
+        if (!TryGetRange(volume, out (int X, int Y, int Z) min, out (int X, int Y, int Z) max)) return;
+
+        Span<float> scratch = stackalloc float[RowCutter.ScratchLength];
+
+        for (int chunkZ = FloorDiv(min.Z, Chunk.Size); chunkZ <= FloorDiv(max.Z, Chunk.Size); chunkZ++)
+        for (int chunkX = FloorDiv(min.X, Chunk.Size); chunkX <= FloorDiv(max.X, Chunk.Size); chunkX++)
         {
-            var (coord, lx, lz) = WorldToChunk(x, z);
+            var coord = new ChunkCoord(chunkX, chunkZ);
             if (!_chunks.TryGetValue(coord, out Chunk? chunk)) continue;
 
-            for (int y = min.Y; y <= max.Y; y++)
+            for (int slab = min.Y / Chunk.SlabHeight; slab <= max.Y / Chunk.SlabHeight; slab++)
             {
-                int id = chunk.GetLocal(lx, y, lz, Height);
-                if (!BlockRegistry.IsSolid(id)) continue;
+                if (chunk.SlabBlocks(slab, out byte uniform) == null && !BlockRegistry.IsSolid(uniform)) continue;
 
-                var center = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
-                float distance = volume.SignedDistance(center);
-                if (distance < -VolumeCut.HalfDiagonal) continue;
+                var first = new Vector3(chunkX * Chunk.Size + 0.5f, slab * Chunk.SlabHeight + 0.5f, chunkZ * Chunk.Size + 0.5f);
+                var rows = new RowCutter(volume, first, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, Chunk.Size, VolumeCut.HalfDiagonal, scratch);
 
-                bool fullyInside = distance > VolumeCut.HalfDiagonal;
-                if (!fullyInside && VolumeCut.WholeBeyondReach(volume, center, distance, preciseReach, out bool inside))
-                {
-                    if (!inside) continue;
-                    fullyInside = true;
-                }
-
-                byte[]? field = chunk.TryGetRefinement(lx, y, lz, Height, out byte[] stored) ? stored : null;
-                visit(x, y, z, chunk, id, field, fullyInside);
+                if (!rows.Outside) visit(chunk, coord, slab, ref rows);
             }
         }
     }

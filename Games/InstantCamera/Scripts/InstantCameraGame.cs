@@ -31,7 +31,9 @@ public sealed class InstantCameraGame : Game
     private const float RollSpeed = 1.4f;
 
     private const float MinDepth = 4f;
-    private const float MaxDepth = 250f;
+
+    /// <summary>A kilometre: about as far as the world is loaded around the player and the fog lets them see</summary>
+    private const float MaxDepth = 1000f;
 
     /// <summary>
     /// How much one notch of the wheel stretches or shortens the photograph. A factor rather than
@@ -70,7 +72,7 @@ public sealed class InstantCameraGame : Game
         "WASD + mouse: walk and look, Shift sprints, Space jumps, hold it for the jetpack",
         "Hold LMB: raise the camera to the eye and aim | let go: take the photograph",
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
-        "Wheel, or two fingers on a trackpad: how deep the photograph reaches, 4 to 250 m",
+        "Wheel, or two fingers on a trackpad: how deep the photograph reaches, from 4 m to 1 km",
         "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
@@ -145,7 +147,13 @@ public sealed class InstantCameraGame : Game
             float turn = (Raylib.IsKeyDown(KeyboardKey.Q) ? 1f : 0f) - (Raylib.IsKeyDown(KeyboardKey.E) ? 1f : 0f);
             _roll += turn * RollSpeed * dt;
 
-            place = leftPressed && _hands.PrintUp;
+            if (leftPressed && _hands.PrintUp)
+            {
+                // Until the picture shows, the pieces are still being meshed: putting them down
+                // now would have to wait for that in the middle of a frame
+                if (_photo!.Ready) place = true;
+                else Context.ShowStatus("Still developing");
+            }
         }
         else
         {
@@ -162,7 +170,8 @@ public sealed class InstantCameraGame : Game
             float wheel = Raylib.GetMouseWheelMove();
             if (wheel != 0f)
             {
-                _depth = Math.Clamp(_depth * MathF.Pow(DepthStep, wheel), MinDepth, MaxDepth);
+                // Never past what can be photographed from here, or the wheel would turn on without any effect
+                _depth = Math.Clamp(_depth * MathF.Pow(DepthStep, wheel), MinDepth, Photograph.Reach(_scene, _scene.Camera, TanHalf(), MaxDepth));
                 Context.ShowStatus($"Photo depth {_depth:0} m"); // the status line shows even without the in-game readouts
             }
         }
@@ -316,13 +325,13 @@ public sealed class InstantCameraGame : Game
         Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
 
         if (Context.DebugOverlay)
-            Hud.Text($"Pieces {_scene.Bodies.Count} | Photo {(_photo != null ? $"{_photo.Depth:0} m" : "none")}", 10, 90, 20, Color.DarkBlue);
+            Hud.Text($"Pieces {PieceReport()} | Photo {(_photo != null ? $"{_photo.Depth:0} m" : "none")}", 10, 90, 20, Color.DarkBlue);
 
         // Looking through the viewfinder, the frame is the aim; otherwise the crosshair is
         if (_hands.CameraUp)
         {
             float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
-            Hud.Centered($"depth {_depth:0} m", Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
+            Hud.Centered($"depth {Photograph.Reach(_scene, _scene.Camera, TanHalf(), _depth):0} m", Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
         }
         else if (!_printRaised)
         {
@@ -335,7 +344,18 @@ public sealed class InstantCameraGame : Game
     }
 
     public override string DebugReport()
-        => $"[report] pieces {_scene.Bodies.Count} photo {(_photo != null ? "held" : "none")} player {_scene.Player.Position}";
+        => $"[report] pieces {PieceReport()} photo {(_photo != null ? "held" : "none")} player {_scene.Player.Position}";
+
+    /// <summary>What the pieces in the world cost: how many, their triangles, and the memory of meshes and blocks</summary>
+    private string PieceReport()
+    {
+        const float megabyte = 1024f * 1024f;
+
+        long blocks = 0;
+        foreach (VoxelBody body in _scene.Bodies) blocks += body.MemoryBytes;
+
+        return $"{_scene.Bodies.Count} ({_scene.BodyTriangles / 1e6:0.0}M triangles, {_scene.BodyGpuBytes / megabyte:0} MB meshes, {blocks / megabyte:0} MB blocks)";
+    }
 
     public override void Unload()
     {

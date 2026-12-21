@@ -136,7 +136,7 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Right mouse button              | Raise the photo, or lower it again                           |
 | Left mouse button, photo raised | Put the photo down                                           |
 | `Q` and `E`                     | Turn the raised photo                                        |
-| Mouse wheel                     | How deep the photo reaches into the world                    |
+| Mouse wheel                     | How deep the photo reaches into the world, up to a kilometre |
 | `T`                             | Go to another random place in the city                       |
 
 The letters are those of an American keyboard. On a German one, `Y` and `Z` are swapped.

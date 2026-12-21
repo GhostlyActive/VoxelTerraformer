@@ -63,9 +63,35 @@ internal sealed class Photograph : IDisposable
         Raylib.SetTextureFilter(_picture.Texture, TextureFilter.Bilinear);
     }
 
-    /// <summary>Photographs what the camera sees through a square frame, up to <paramref name="depth"/> metres</summary>
+    /// <summary>
+    /// How deep a photograph through this frame can reach, at most <paramref name="wanted"/>
+    /// metres. The corners of its far end have to lie inside the loaded world, or the picture
+    /// would end in a ragged edge of chunks that are not there yet; and the terrain it holds has
+    /// to fit the largest grid a body can have, which a wide field of view reaches first.
+    /// </summary>
+    public static float Reach(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float wanted)
+    {
+        float cornerReach = MathF.Sqrt(1f + 2f * tanHalf * tanHalf);
+        float loaded = (scene.World.LoadRadius - 1) * Chunk.Size;
+        float depth = MathF.Min(wanted, loaded / cornerReach);
+
+        BoundingBox bounds = FrustumVolume.FromPose(CameraPose.FromCamera(camera), tanHalf, tanHalf, Near, depth).Bounds;
+        float height = MathF.Min(bounds.Max.Y, scene.World.Height) - MathF.Max(bounds.Min.Y, 0f);
+        float extent = MathF.Max(height, MathF.Max(bounds.Max.X - bounds.Min.X, bounds.Max.Z - bounds.Min.Z));
+
+        // The grid is made of whole sub-chunks, which can add one at either end
+        const float largest = VoxelBody.MaxSize - 2 * VoxelBody.ChunkSize;
+        return extent > largest ? depth * largest / extent : depth;
+    }
+
+    /// <summary>
+    /// Photographs what the camera sees through a square frame, up to <paramref name="depth"/>
+    /// metres or as far as <see cref="Reach"/> allows
+    /// </summary>
     public static Photograph Take(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float depth)
     {
+        depth = Reach(scene, camera, tanHalf, depth);
+
         CameraPose pose = CameraPose.FromCamera(camera);
         FrustumVolume volume = FrustumVolume.FromPose(pose, tanHalf, tanHalf, Near, depth);
 
@@ -118,7 +144,7 @@ internal sealed class Photograph : IDisposable
 
         _scene.World.CarveInside(volume, PreciseReach);
         foreach (VoxelBody body in _scene.Bodies.ToList())
-            if (body.CarveInside(volume, PreciseReach) > 0 && body.CountSolid() == 0)
+            if (body.CarveInside(volume, PreciseReach) > 0 && body.IsEmpty)
                 _scene.RemoveBody(body);
 
         // The meshes are in each piece's own frame, so moving a piece leaves them valid
@@ -132,6 +158,12 @@ internal sealed class Photograph : IDisposable
 
         _placed = true;
     }
+
+    /// <summary>
+    /// The pieces are meshed and the picture shows them: only now can the photograph be put down
+    /// without waiting for the meshing in the middle of a frame
+    /// </summary>
+    public bool Ready => _rendered;
 
     /// <summary>The picture, rendered from the pieces; a render texture, so stored bottom row first</summary>
     public Texture2D Picture => _picture.Texture;
