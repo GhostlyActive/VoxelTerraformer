@@ -50,6 +50,8 @@ public sealed class CityGenerator : ITerrainGenerator
     private readonly CityMaterials _materials;
     private readonly SculptureGarden _garden;
 
+    internal CityMaterials Materials => _materials;
+
     public CityGenerator()
     {
         _materials = CityMaterials.Register();

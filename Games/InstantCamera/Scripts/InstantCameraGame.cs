@@ -58,6 +58,8 @@ public sealed class InstantCameraGame : Game
 
     private CityGenerator _city = null!;
     private VoxelTerrainScene _scene = null!;
+    private TerrainSettings _settings = null!;
+    private Cars _cars = null!;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
 
@@ -88,7 +90,9 @@ public sealed class InstantCameraGame : Game
     public override void Load()
     {
         _city = new CityGenerator();
+        CarMaterials carMaterials = CarMaterials.Register();
         CityStart start = _city.PickStart(Random.Shared);
+        _settings = CitySettings();
 
         _scene = new VoxelTerrainScene(Context, new VoxelTerrainOptions
         {
@@ -107,8 +111,11 @@ public sealed class InstantCameraGame : Game
             // hundred metres across, and its fog would hide the skyline and the mountains. A
             // few clouds, high above the peaks: from up there a dense layer reads as a ceiling.
             SettingsKey = SettingsKey,
-            Settings = CitySettings(),
+            Settings = _settings,
         });
+
+        _cars = new Cars(new SceneHost(_scene), _city.Materials, carMaterials, Random.Shared);
+        _cars.Crashed += OnCrash;
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
         // jumping at every one. A whole block still takes a jump.
@@ -124,6 +131,26 @@ public sealed class InstantCameraGame : Game
 
         Context.Audio.Define("shutter", new SfxShape(0.09f, 2400f, 700f, 0.85f, 28f));
         Context.Audio.Define("place", new SfxShape(0.5f, 180f, 760f, 0.35f, 3.5f));
+        Context.Audio.Define("crash", new SfxShape(0.22f, 140f, 55f, 0.9f, 9f));
+    }
+
+    /// <summary>The scene as the cars need it: the world to drive on and the bodies to put themselves among</summary>
+    private sealed class SceneHost(VoxelTerrainScene scene) : ICarHost
+    {
+        public VoxelWorld World => scene.World;
+        public IReadOnlyList<VoxelBody> Bodies => scene.Bodies;
+        public void AddBody(VoxelBody body) => scene.AddBody(body);
+        public void RemoveBody(VoxelBody body) => scene.RemoveBody(body);
+    }
+
+    /// <summary>A car hit something: dust where it happened, and a thud that is louder the harder and the nearer it was</summary>
+    private void OnCrash(Vector3 position, float knock)
+    {
+        _scene.Particles.SpawnSmoke(position, Vector3.UnitY * 1.5f, 6, 1.2f);
+
+        float distance = Vector3.Distance(position, _scene.Camera.Position);
+        float volume = Math.Clamp(knock / 12f, 0.15f, 0.9f) * Math.Clamp(1f - distance / 120f, 0f, 1f);
+        if (volume > 0.02f) Context.Audio.Play("crash", volume, 0.8f + Random.Shared.NextSingle() * 0.4f);
     }
 
     /// <summary>The city's dials: the saved ones, or its own defaults where nothing is saved yet</summary>
@@ -216,6 +243,11 @@ public sealed class InstantCameraGame : Game
         _lastPosition = position;
         _hands.Update(dt, _aiming, _printRaised, dt > 0f ? walked / dt : 0f, _scene.Player.IsGrounded && !_scene.Godmode);
 
+        // Before the photograph, so it takes the cars where this frame shows them
+        Camera3D view = _scene.Camera;
+        _cars.Gravity = _settings.Gravity;
+        _cars.Update(dt, position, view.Position, Vector3.Normalize(view.Target - view.Position));
+
         // After the scene's step, so the photograph and the print go with this frame's camera
         if (place) PlacePhoto();
         if (_aiming && _shootWhenUp && _hands.CameraUp) TakePhoto();
@@ -238,7 +270,7 @@ public sealed class InstantCameraGame : Game
     private void TakePhoto()
     {
         _photo?.Dispose();
-        _photo = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth);
+        _photo = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed);
         _aiming = false;
         _roll = 0f;
 
@@ -248,7 +280,7 @@ public sealed class InstantCameraGame : Game
 
     private void PlacePhoto()
     {
-        _photo!.Place(CameraPose.FromCamera(_scene.Camera, _roll));
+        _cars.Placed(_photo!.Place(CameraPose.FromCamera(_scene.Camera, _roll)));
         _hands.Placed(_photo, _roll);
         _photo = null;
         _printRaised = false;
@@ -357,7 +389,10 @@ public sealed class InstantCameraGame : Game
         Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
 
         if (Context.DebugOverlay)
+        {
             Hud.Text($"Pieces {PieceReport()} | Photo {(_photo != null ? $"{_photo.Depth:0} m" : "none")}", 10, 90, 20, Color.DarkBlue);
+            Hud.Text($"Cars {_cars.Report}", 10, 115, 20, Color.DarkBlue);
+        }
 
         // Looking through the viewfinder, the frame is the aim; otherwise the crosshair is
         if (_hands.CameraUp)
@@ -376,7 +411,7 @@ public sealed class InstantCameraGame : Game
     }
 
     public override string DebugReport()
-        => $"[report] pieces {PieceReport()} photo {(_photo != null ? "held" : "none")} player {_scene.Player.Position}";
+        => $"[report] pieces {PieceReport()} cars {_cars.Report} photo {(_photo != null ? "held" : "none")} player {_scene.Player.Position}";
 
     /// <summary>What the pieces in the world cost: how many, their triangles, and the memory of meshes and blocks</summary>
     private string PieceReport()

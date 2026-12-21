@@ -20,6 +20,12 @@ namespace Games.InstantCamera;
 /// </summary>
 internal sealed class Photograph : IDisposable
 {
+    /// <summary>
+    /// What putting a photograph down did: the turn it gave its pieces, the pieces themselves,
+    /// now standing in the world, and the bodies that were in its way and lost something to it
+    /// </summary>
+    public readonly record struct Placement(Quaternion Rotation, IReadOnlyList<VoxelBody> Pieces, IReadOnlyList<VoxelBody> Cut);
+
     /// <summary>Metres from the eye at which the photograph starts, so the frame never cuts through the head</summary>
     public const float Near = 0.3f;
 
@@ -86,9 +92,10 @@ internal sealed class Photograph : IDisposable
 
     /// <summary>
     /// Photographs what the camera sees through a square frame, up to <paramref name="depth"/>
-    /// metres or as far as <see cref="Reach"/> allows
+    /// metres or as far as <see cref="Reach"/> allows. <paramref name="copied"/> hears of every
+    /// body the photograph took a copy of, with the body and its copy.
     /// </summary>
-    public static Photograph Take(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float depth)
+    public static Photograph Take(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float depth, Action<VoxelBody, VoxelBody>? copied = null)
     {
         depth = Reach(scene, camera, tanHalf, depth);
 
@@ -101,8 +108,12 @@ internal sealed class Photograph : IDisposable
         // Pieces of earlier photographs are copied in their own grids, so a photograph of a
         // photograph is as sharp as the first
         foreach (VoxelBody body in scene.Bodies)
-            if (body.CopyInside(volume, PreciseReach) is { } copy)
-                pieces.Add(copy);
+        {
+            if (body.CopyInside(volume, PreciseReach) is not { } copy) continue;
+
+            pieces.Add(copy);
+            copied?.Invoke(body, copy);
+        }
 
         return new Photograph(scene, pieces, pose, tanHalf, depth);
     }
@@ -138,14 +149,19 @@ internal sealed class Photograph : IDisposable
     /// Puts the photograph down as seen from <paramref name="target"/>: whatever stood inside the
     /// frame there is cut away, and the pieces take its place exactly as they were seen.
     /// </summary>
-    public void Place(CameraPose target)
+    public Placement Place(CameraPose target)
     {
         FrustumVolume volume = FrustumVolume.FromPose(target, TanHalf, TanHalf, Near, Depth);
+        var cut = new List<VoxelBody>();
 
         _scene.World.CarveInside(volume, PreciseReach);
         foreach (VoxelBody body in _scene.Bodies.ToList())
-            if (body.CarveInside(volume, PreciseReach) > 0 && body.IsEmpty)
-                _scene.RemoveBody(body);
+        {
+            if (body.CarveInside(volume, PreciseReach) == 0) continue;
+
+            cut.Add(body);
+            if (body.IsEmpty) _scene.RemoveBody(body);
+        }
 
         // The meshes are in each piece's own frame, so moving a piece leaves them valid
         (Quaternion rotation, Vector3 translation) = CameraPose.Between(Pose, target);
@@ -157,6 +173,7 @@ internal sealed class Photograph : IDisposable
         }
 
         _placed = true;
+        return new Placement(rotation, _pieces, cut);
     }
 
     /// <summary>
