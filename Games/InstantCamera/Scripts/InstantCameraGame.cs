@@ -46,6 +46,13 @@ public sealed class InstantCameraGame : Game
 
     private const string SettingsKey = "InstantCamera/City";
 
+    /// <summary>
+    /// A jetpack for a city of towers: with the engine's own thrust and tank it turns round at
+    /// about ninety metres, with these it goes over the tallest roof, some 170 m up, on one tank.
+    /// </summary>
+    private const float JetpackThrust = 45f;
+    private const float JetpackFuelSeconds = 8f;
+
     /// <summary>Metres a view along the ground has to stay open to count as fully open</summary>
     private const float OpenViewDistance = 120f;
 
@@ -100,7 +107,7 @@ public sealed class InstantCameraGame : Game
             // hundred metres across, and its fog would hide the skyline and the mountains. A
             // few clouds, high above the peaks: from up there a dense layer reads as a ceiling.
             SettingsKey = SettingsKey,
-            Settings = Context.Store.Load(SettingsKey, () => new TerrainSettings { FogStart = 450f, FogEnd = 1150f, CloudHeight = 300f, CloudCoverage = 0.15f }),
+            Settings = CitySettings(),
         });
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
@@ -117,6 +124,31 @@ public sealed class InstantCameraGame : Game
 
         Context.Audio.Define("shutter", new SfxShape(0.09f, 2400f, 700f, 0.85f, 28f));
         Context.Audio.Define("place", new SfxShape(0.5f, 180f, 760f, 0.35f, 3.5f));
+    }
+
+    /// <summary>The city's dials: the saved ones, or its own defaults where nothing is saved yet</summary>
+    private TerrainSettings CitySettings()
+    {
+        TerrainSettings settings = Context.Store.Load(SettingsKey, () => new TerrainSettings
+        {
+            FogStart = 450f,
+            FogEnd = 1150f,
+            CloudHeight = 300f,
+            CloudCoverage = 0.15f,
+            JetpackThrust = JetpackThrust,
+            JetpackFuelSeconds = JetpackFuelSeconds,
+        });
+
+        // Dials saved before the city had a jetpack of its own still hold the engine's values,
+        // which nobody chose. Those move up; a jetpack tuned by hand in the menu stays as it is.
+        var engine = new TerrainSettings();
+        if (settings.JetpackThrust == engine.JetpackThrust && settings.JetpackFuelSeconds == engine.JetpackFuelSeconds)
+        {
+            settings.JetpackThrust = JetpackThrust;
+            settings.JetpackFuelSeconds = JetpackFuelSeconds;
+        }
+
+        return settings;
     }
 
     public override void Update(float dt)
