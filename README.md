@@ -46,7 +46,7 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
   </tr>
   <tr>
     <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
-    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The idea comes from the game <i>Viewfinder</i>.</td>
+    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. The idea comes from the game <i>Viewfinder</i>.</td>
   </tr>
 </table>
 
@@ -137,6 +137,7 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Left mouse button, photo raised | Put the photo down                                           |
 | `Q` and `E`                     | Turn the raised photo                                        |
 | Mouse wheel                     | How deep the photo reaches into the world                    |
+| `T`                             | Go to another random place in the city                       |
 
 The letters are those of an American keyboard. On a German one, `Y` and `Z` are swapped.
 

@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../Engine/Engine.csproj" />
     <ProjectReference Include="../Games/CaveDive/CaveDive.csproj" />
+    <ProjectReference Include="../Games/InstantCamera/InstantCamera.csproj" />
   </ItemGroup>
 
 </Project>

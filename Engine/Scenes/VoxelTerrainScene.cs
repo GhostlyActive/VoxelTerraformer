@@ -56,6 +56,12 @@ public sealed record VoxelTerrainOptions
     /// <summary>The scene's dials; null loads the ones saved for this game, or the defaults</summary>
     public TerrainSettings? Settings { get; init; }
 
+    /// <summary>
+    /// Section of the settings file the dials are kept under; null for "&lt;game id&gt;/Terrain". A game
+    /// whose world changed so much that the old fog and sun no longer suit it starts a new one.
+    /// </summary>
+    public string? SettingsKey { get; init; }
+
     /// <summary>Upper bound for the engine's view distance in this scene; a cave lit by a lantern needs no kilometre of terrain</summary>
     public int MaxViewDistanceChunks { get; init; } = VoxelWorld.MaxViewDistance;
 
@@ -206,7 +212,7 @@ public sealed class VoxelTerrainScene : IDisposable
 
         // The scene's dials are the game's: saved under its id, so a pinned sun in one game
         // never moves the sun of another
-        string settingsKey = $"{context.Id}/Terrain";
+        string settingsKey = options.SettingsKey ?? $"{context.Id}/Terrain";
         _settings = options.Settings ?? context.Store.Load<TerrainSettings>(settingsKey);
         RegisterTuning(() => context.Store.Save(settingsKey, _settings), options.Jetpack, options.Godmode);
 

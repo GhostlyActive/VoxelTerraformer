@@ -1,6 +1,7 @@
 using Raylib_cs;
 using System.Numerics;
 using VoxelEngine.Audio;
+using VoxelEngine.Config;
 using VoxelEngine.Core;
 using VoxelEngine.Input;
 using VoxelEngine.MathTools;
@@ -16,6 +17,9 @@ namespace Games.InstantCamera;
 /// frame there makes way, and the photographed pieces stand where the picture shows them, at
 /// whatever angle it was held. The pieces are free voxel bodies with their own grids, so they
 /// keep every block and every sculpted detail at any angle.
+///
+/// The world is a city loosely after Los Angeles, with towers, palms, a beach and wooded hills
+/// under snowy mountains, and every game starts somewhere else in it.
 /// </summary>
 [GameDefinition("InstantCamera", "Instant Camera", "Photograph a piece of the world and put it down somewhere else")]
 public sealed class InstantCameraGame : Game
@@ -29,6 +33,15 @@ public sealed class InstantCameraGame : Game
     private const float MinDepth = 4f;
     private const float MaxDepth = 96f;
 
+    /// <summary>A low afternoon sun from the south-west: warm light on the city and the mountains behind it</summary>
+    private const float SunAngle = 130f;
+
+    private const string SettingsKey = "InstantCamera/City";
+
+    /// <summary>Metres a view along the ground has to stay open to count as fully open</summary>
+    private const float OpenViewDistance = 120f;
+
+    private CityGenerator _city = null!;
     private VoxelTerrainScene _scene = null!;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
@@ -41,6 +54,9 @@ public sealed class InstantCameraGame : Game
     private float _depth = 40f;
     private Vector3 _lastPosition;
 
+    /// <summary>Where the game started, for the status line; shown in the first frame, after the host's own title</summary>
+    private string? _greeting;
+
     public override Camera3D Camera => _scene.Camera;
 
     public override IReadOnlyList<string> ControlHints => new[]
@@ -49,45 +65,45 @@ public sealed class InstantCameraGame : Game
         "Hold LMB: raise the camera to the eye and aim | let go: take the photograph",
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
         "Wheel, or two fingers on a trackpad: how deep the photograph reaches, 4 to 96 m",
+        "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
     };
 
     public override void Load()
     {
-        var materials = new GalleryMaterials(
-            Plinth: BlockRegistry.Register("gallery.plinth", new Color(158, 154, 146, 255)),
-            Marble: BlockRegistry.Register("gallery.marble", new Color(236, 232, 222, 255)),
-            Brick: BlockRegistry.Register("gallery.brick", new Color(168, 74, 56, 255)),
-            Gold: BlockRegistry.Register("gallery.gold", new Color(232, 184, 64, 255)),
-            Wood: BlockRegistry.Register("gallery.wood", new Color(112, 80, 52, 255)),
-            Leaves: BlockRegistry.Register("gallery.leaves", new Color(72, 138, 62, 255)));
-
-        var gallery = new GalleryGenerator(materials);
+        _city = new CityGenerator();
+        CityStart start = _city.PickStart(Random.Shared);
 
         _scene = new VoxelTerrainScene(Context, new VoxelTerrainOptions
         {
             SaveSlot = "instant-camera",
-            Generator = gallery,
-            Spawn = new Vector3(0.5f, GalleryGenerator.GroundHeight + 1, 0.5f),
+            Generator = _city,
+            Spawn = start.Feet,
+            SpawnOnSurface = false, // the start is picked on open ground, not on whatever roof or crown tops the column
             Mode = TerrainMode.Blocks,
             AllowEditing = false,
             RunDayNight = false,
-            SunAngleDegrees = 55f, // low enough that the shapes throw light and shade at each other
+            SunAngleDegrees = SunAngle,
             Jetpack = true,
             Godmode = true,
+
+            // The city keeps dials of its own: the gallery's were tuned for a meadow a few
+            // hundred metres across, and its fog would hide the skyline and the mountains. A
+            // few clouds, high above the peaks: from up there a dense layer reads as a ceiling.
+            SettingsKey = SettingsKey,
+            Settings = Context.Store.Load(SettingsKey, () => new TerrainSettings { FogStart = 450f, FogEnd = 1150f, CloudHeight = 300f, CloudCoverage = 0.15f }),
         });
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
         // jumping at every one. A whole block still takes a jump.
         _scene.Player.StepHeight = 0.55f;
 
-        // Start facing the exhibit the sun lights from behind the player, not into the light
+        // The sun's direction exists only after its first update, and the view is chosen with the sun at the player's back
         _scene.DayNight.Update(0f);
-        var light = new Vector2(_scene.DayNight.SunDirection.X, _scene.DayNight.SunDirection.Z);
-        Vector3 facing = gallery.PlinthTops.MaxBy(top => Vector2.Dot(new Vector2(top.X, top.Z), light));
-        _scene.Player.PointAt(facing + Vector3.UnitY * 3f);
+        FaceOpenView();
         _lastPosition = _scene.Player.Position;
+        _greeting = $"{start.Place} | T takes you somewhere else";
 
         _painter = new ViewModelPainter();
 
@@ -97,8 +113,15 @@ public sealed class InstantCameraGame : Game
 
     public override void Update(float dt)
     {
+        if (_greeting != null)
+        {
+            Context.ShowStatus(_greeting);
+            _greeting = null;
+        }
+
         if (Raylib.IsKeyPressed(KeyboardKey.V)) _scene.CycleMode();
         if (Raylib.IsKeyPressed(KeyboardKey.G)) ToggleGodmode();
+        if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
 
         bool leftPressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
         bool leftDown = Raylib.IsMouseButtonDown(MouseButton.Left);
@@ -205,6 +228,73 @@ public sealed class InstantCameraGame : Game
         if (_scene.BodiesOverlap(player.Bounds)) player.Teleport(start);
     }
 
+    /// <summary>
+    /// Off to another random place in the city. The ground there is built before the player
+    /// lands on it, which stalls a moment; the photograph in hand comes along.
+    /// </summary>
+    private void Travel()
+    {
+        CityStart start = _city.PickStart(Random.Shared);
+
+        _scene.World.EnsureAround(start.Feet, 3);
+        _scene.Player.Teleport(start.Feet);
+        _scene.Meshes.BuildAllNow(start.Feet);
+
+        FaceOpenView();
+        _lastPosition = start.Feet;
+        Context.ShowStatus(start.Place);
+    }
+
+    /// <summary>
+    /// Turns the player towards the longest open view at eye height, leaning towards the skyline
+    /// downtown and keeping the sun at their back, so the first thing they see is a lit street or
+    /// a panorama rather than a wall or the glare.
+    /// </summary>
+    private void FaceOpenView()
+    {
+        PlayerController player = _scene.Player;
+        Vector3 eye = player.CameraOnly().Position;
+
+        Vector2 light = Vector2.Normalize(new Vector2(_scene.DayNight.SunDirection.X, _scene.DayNight.SunDirection.Z));
+        var towardsDowntown = new Vector2(-eye.X, -eye.Z);
+        towardsDowntown = towardsDowntown.Length() > 250f ? Vector2.Normalize(towardsDowntown) : Vector2.Zero;
+
+        Vector2 best = Vector2.UnitX;
+        float bestScore = float.MinValue;
+
+        for (int i = 0; i < 32; i++)
+        {
+            float angle = i * MathF.Tau / 32f;
+            var direction = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
+
+            float score = OpenDistance(eye, direction) / OpenViewDistance +
+                          0.3f * Vector2.Dot(direction, light) +
+                          0.35f * Vector2.Dot(direction, towardsDowntown);
+
+            if (score <= bestScore) continue;
+            bestScore = score;
+            best = direction;
+        }
+
+        // High up, the view is the city below: look down onto it a little, elsewhere a little up
+        float rise = eye.Y > CityTerrain.CityLevel + 40f ? -1.5f : 0.4f;
+        player.PointAt(eye + new Vector3(best.X * 10f, rise, best.Y * 10f));
+    }
+
+    /// <summary>How far one can see along the ground in a direction before a block is in the way</summary>
+    private float OpenDistance(Vector3 eye, Vector2 direction)
+    {
+        for (float distance = 1f; distance < OpenViewDistance; distance += 1f)
+        {
+            int x = (int)MathF.Floor(eye.X + direction.X * distance);
+            int z = (int)MathF.Floor(eye.Z + direction.Y * distance);
+
+            if (BlockRegistry.IsSolid(_scene.World.GetBlock(x, (int)MathF.Floor(eye.Y), z))) return distance;
+        }
+
+        return OpenViewDistance;
+    }
+
     /// <summary>The square frame's opening, from the camera's vertical field of view</summary>
     private float TanHalf() => MathF.Tan(_scene.Camera.FovY * 0.5f * MathF.PI / 180f) * FrameShare;
 
@@ -217,7 +307,7 @@ public sealed class InstantCameraGame : Game
     public override void DrawHud()
     {
         Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, Color.Black);
-        Hud.Text("V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
+        Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
 
         if (Context.DebugOverlay)
             Hud.Text($"Pieces {_scene.Bodies.Count} | Photo {(_photo != null ? $"{_photo.Depth:0} m" : "none")}", 10, 90, 20, Color.DarkBlue);

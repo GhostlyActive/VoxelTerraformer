@@ -1,80 +1,56 @@
 using System.Numerics;
-using VoxelEngine.MathTools;
 using VoxelEngine.World;
 
 namespace Games.InstantCamera;
 
-/// <summary>The gallery's materials; registered while loading, before the world is generated</summary>
+/// <summary>The sculptures' materials; registered while loading, before the world is generated</summary>
 internal readonly record struct GalleryMaterials(byte Plinth, byte Marble, byte Brick, byte Gold, byte Wood, byte Leaves);
 
 /// <summary>
-/// A flat meadow with a ring of plinths around the spawn, each carrying a shape worth
-/// photographing from more than one side, and trees scattered out to the horizon. Flat on
-/// purpose: a piece put down at an angle stands out clearly against level ground.
+/// The gallery this world grew out of, now a sculpture garden in a park on the boulevard between
+/// downtown and the Westside: a ring of plinths, each carrying a shape worth photographing from
+/// more than one side.
 /// </summary>
-internal sealed class GalleryGenerator : ITerrainGenerator
+internal sealed class SculptureGarden
 {
-    public const int GroundHeight = 48;
+    /// <summary>The garden's reach from its centre; plinths and sculptures stay inside it</summary>
+    public const float Radius = 30f;
 
-    private const int TopsoilDepth = 3;
     private const float RingRadius = 22f;
     private const float PlinthRadius = 3.5f;
     private const int PlinthHeight = 2;
-
-    private const int TreeCell = 12;
-    private const float TreeChance = 0.22f;
-    private const float ClearRadius = 34f;
-    private const int Seed = 7031;
 
     /// <summary>A shape in a box of world blocks; Sample gets a block centre and returns its material or air</summary>
     private readonly record struct Shape(int MinX, int MinY, int MinZ, int MaxX, int MaxY, int MaxZ, Func<Vector3, byte> Sample);
 
     private readonly GalleryMaterials _materials;
     private readonly Shape[] _exhibits;
-    private readonly Vector3[] _plinthTops;
 
-    /// <summary>Centre of each plinth's top face, where its object stands</summary>
-    public IReadOnlyList<Vector3> PlinthTops => _plinthTops;
+    public Vector2 Centre { get; }
 
-    public GalleryGenerator(GalleryMaterials materials)
+    /// <summary>A garden around <paramref name="centre"/> on ground whose first free row is <paramref name="ground"/></summary>
+    public SculptureGarden(GalleryMaterials materials, Vector2 centre, int ground)
     {
         _materials = materials;
+        Centre = centre;
 
         Func<Vector3, byte>[] objects = { Arch, SpiralStair, Sphere, Ring, Tower, BigTree };
         _exhibits = new Shape[objects.Length];
-        _plinthTops = new Vector3[objects.Length];
 
         for (int i = 0; i < objects.Length; i++)
         {
             float angle = (i + 0.5f) * MathF.Tau / objects.Length;
-            int x = (int)MathF.Round(MathF.Cos(angle) * RingRadius);
-            int z = (int)MathF.Round(MathF.Sin(angle) * RingRadius);
+            int x = (int)MathF.Round(centre.X + MathF.Cos(angle) * RingRadius);
+            int z = (int)MathF.Round(centre.Y + MathF.Sin(angle) * RingRadius);
 
-            _plinthTops[i] = new Vector3(x + 0.5f, GroundHeight + PlinthHeight, z + 0.5f);
-            _exhibits[i] = OnPlinth(_plinthTops[i], angle, objects[i]);
+            _exhibits[i] = OnPlinth(new Vector3(x + 0.5f, ground + PlinthHeight, z + 0.5f), ground, angle, objects[i]);
         }
     }
 
-    public void Generate(ChunkCoord coord, byte[] blocks, int worldHeight)
+    public void Stamp(ChunkCoord coord, byte[] blocks, int worldHeight)
     {
-        for (int y = 0; y < GroundHeight; y++)
-        {
-            byte id = y >= GroundHeight - TopsoilDepth ? BlockRegistry.Terrain : BlockRegistry.Stone;
-            for (int z = 0; z < Chunk.Size; z++)
-            for (int x = 0; x < Chunk.Size; x++)
-                blocks[Chunk.Index(x, y, z)] = id;
-        }
-
         foreach (Shape exhibit in _exhibits)
             Stamp(exhibit, coord, blocks, worldHeight);
-
-        // Trees reach up to three blocks past their cell, so the cells around the chunk count too
-        int originX = coord.X * Chunk.Size;
-        int originZ = coord.Z * Chunk.Size;
-        for (int cellZ = FloorDiv(originZ - 3, TreeCell); cellZ <= FloorDiv(originZ + Chunk.Size + 3, TreeCell); cellZ++)
-        for (int cellX = FloorDiv(originX - 3, TreeCell); cellX <= FloorDiv(originX + Chunk.Size + 3, TreeCell); cellX++)
-            if (TreeIn(cellX, cellZ) is { } tree)
-                Stamp(tree, coord, blocks, worldHeight);
     }
 
     private static void Stamp(in Shape shape, ChunkCoord coord, byte[] blocks, int worldHeight)
@@ -101,16 +77,16 @@ internal sealed class GalleryGenerator : ITerrainGenerator
     /// <summary>
     /// A plinth under <paramref name="top"/> with an object on it. The object sees coordinates
     /// from the centre of the plinth's top, with x running around the ring and z out from the
-    /// centre, so its broad side faces the plaza.
+    /// centre, so its broad side faces the middle of the garden.
     /// </summary>
-    private Shape OnPlinth(Vector3 top, float angle, Func<Vector3, byte> exhibit)
+    private Shape OnPlinth(Vector3 top, int ground, float angle, Func<Vector3, byte> exhibit)
     {
         int x = (int)MathF.Floor(top.X);
         int z = (int)MathF.Floor(top.Z);
         var around = new Vector2(-MathF.Sin(angle), MathF.Cos(angle));
         var outward = new Vector2(MathF.Cos(angle), MathF.Sin(angle));
 
-        return new Shape(x - 5, GroundHeight, z - 5, x + 5, GroundHeight + PlinthHeight + 17, z + 5, point =>
+        return new Shape(x - 5, ground, z - 5, x + 5, ground + PlinthHeight + 17, z + 5, point =>
         {
             Vector3 local = point - top;
             if (local.Y < 0f)
@@ -180,24 +156,4 @@ internal sealed class GalleryGenerator : ITerrainGenerator
         Vector3 crown = new(0f, trunkHeight + 0.5f, 0f);
         return Vector3.DistanceSquared(p, crown) <= crownRadius * crownRadius ? _materials.Leaves : BlockRegistry.Air;
     }
-
-    /// <summary>The tree of one cell of the scattering grid, or none</summary>
-    private Shape? TreeIn(int cellX, int cellZ)
-    {
-        if (Noise.Value2D(cellX, cellZ, Seed) > TreeChance) return null;
-
-        int x = cellX * TreeCell + 3 + (int)(Noise.Value2D(cellX, cellZ, Seed + 1) * (TreeCell - 6));
-        int z = cellZ * TreeCell + 3 + (int)(Noise.Value2D(cellX, cellZ, Seed + 2) * (TreeCell - 6));
-        if (x * x + z * z < ClearRadius * ClearRadius) return null;
-
-        int trunk = 4 + (int)(Noise.Value2D(cellX, cellZ, Seed + 3) * 3f);
-        float crown = 2.2f + Noise.Value2D(cellX, cellZ, Seed + 4) * 0.8f;
-        var foot = new Vector3(x + 0.5f, GroundHeight, z + 0.5f);
-
-        return new Shape(x - 3, GroundHeight, z - 3, x + 3, GroundHeight + trunk + 4, z + 3,
-            point => Tree(point - foot, trunk, crown));
-    }
-
-    private static int FloorDiv(int value, int divisor)
-        => value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
 }
