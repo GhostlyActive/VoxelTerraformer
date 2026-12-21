@@ -325,14 +325,15 @@ public sealed class VoxelBody
     /// <summary>
     /// A copy of the part of the body inside <paramref name="volume"/>, on the same lattice and in
     /// the same place, so nothing is resampled, in a grid cut down to what it holds. Voxels the
-    /// volume's faces cut through keep only their inside part, at sub-voxel precision. Null when
-    /// nothing solid lies inside.
+    /// volume's faces cut through keep only their inside part, at sub-voxel precision, within
+    /// <paramref name="preciseReach"/> metres of the eye; further out each goes whole to the side
+    /// its centre is on. Null when nothing solid lies inside.
     /// </summary>
-    public VoxelBody? CopyInside(FrustumVolume volume)
+    public VoxelBody? CopyInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
         var kept = new List<Voxel>();
 
-        ForEachSolidIn(volume, (x, y, z, index, fullyInside) =>
+        ForEachSolidIn(volume, preciseReach, (x, y, z, index, fullyInside) =>
         {
             _refinements.TryGetValue(index, out byte[]? field);
 
@@ -401,15 +402,17 @@ public sealed class VoxelBody
 
     /// <summary>
     /// Removes what lies inside <paramref name="volume"/>, cutting the voxels on its faces at
-    /// sub-voxel precision. Returns how many voxels changed; only their sub-chunks are remeshed.
+    /// sub-voxel precision within <paramref name="preciseReach"/> metres of the eye and whole
+    /// beyond, the same way <see cref="CopyInside"/> takes them. Returns how many voxels changed;
+    /// only their sub-chunks are remeshed.
     /// </summary>
-    public int CarveInside(FrustumVolume volume)
+    public int CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
         int changed = 0;
         var low = (X: int.MaxValue, Y: int.MaxValue, Z: int.MaxValue);
         var high = (X: int.MinValue, Y: int.MinValue, Z: int.MinValue);
 
-        ForEachSolidIn(volume, (x, y, z, index, fullyInside) =>
+        ForEachSolidIn(volume, preciseReach, (x, y, z, index, fullyInside) =>
         {
             changed++;
             low = (Math.Min(low.X, x), Math.Min(low.Y, y), Math.Min(low.Z, z));
@@ -443,8 +446,12 @@ public sealed class VoxelBody
 
     private delegate void SolidVoxel(int x, int y, int z, int index, bool fullyInside);
 
-    /// <summary>Every solid voxel that reaches into the volume, and whether it lies inside entirely</summary>
-    private void ForEachSolidIn(FrustumVolume volume, SolidVoxel visit)
+    /// <summary>
+    /// Every solid voxel that reaches into the volume, and whether it lies inside entirely. A voxel
+    /// on a face further than <paramref name="preciseReach"/> from the eye counts as entirely
+    /// inside or not there at all, by <see cref="VolumeCut.WholeBeyondReach"/>.
+    /// </summary>
+    private void ForEachSolidIn(FrustumVolume volume, float preciseReach, SolidVoxel visit)
     {
         // A body the volume does not come near is not worth walking through
         if (volume.SignedDistance(Position) < -BoundingRadius) return;
@@ -461,10 +468,18 @@ public sealed class VoxelBody
             int index = Index(x, y, z);
             if (!BlockRegistry.IsSolid(_blocks[index])) continue;
 
-            float distance = volume.SignedDistance(ToWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f)));
+            Vector3 center = ToWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
+            float distance = volume.SignedDistance(center);
             if (distance < -margin) continue;
 
-            visit(x, y, z, index, distance > margin);
+            bool fullyInside = distance > margin;
+            if (!fullyInside && VolumeCut.WholeBeyondReach(volume, center, distance, preciseReach, out bool inside))
+            {
+                if (!inside) continue;
+                fullyInside = true;
+            }
+
+            visit(x, y, z, index, fullyInside);
         }
     }
 

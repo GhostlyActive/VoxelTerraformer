@@ -23,6 +23,13 @@ internal sealed class Photograph : IDisposable
     /// <summary>Metres from the eye at which the photograph starts, so the frame never cuts through the head</summary>
     public const float Near = 0.3f;
 
+    /// <summary>
+    /// Metres from the eye within which the frame cuts through blocks at sub-voxel precision.
+    /// Further out a block is a few pixels on screen and goes whole to one side; cut finely, the
+    /// faces of a deep photograph alone would come to millions of triangles.
+    /// </summary>
+    private const float PreciseReach = 100f;
+
     private const int PictureSize = 1024;
 
     /// <summary>Seconds the print takes to develop once its picture is rendered</summary>
@@ -63,12 +70,12 @@ internal sealed class Photograph : IDisposable
         FrustumVolume volume = FrustumVolume.FromPose(pose, tanHalf, tanHalf, Near, depth);
 
         var pieces = new List<VoxelBody>();
-        if (scene.World.CopyInside(volume, "photo") is { } terrain) pieces.Add(terrain);
+        if (scene.World.CopyInside(volume, "photo", PreciseReach) is { } terrain) pieces.Add(terrain);
 
         // Pieces of earlier photographs are copied in their own grids, so a photograph of a
         // photograph is as sharp as the first
         foreach (VoxelBody body in scene.Bodies)
-            if (body.CopyInside(volume) is { } copy)
+            if (body.CopyInside(volume, PreciseReach) is { } copy)
                 pieces.Add(copy);
 
         return new Photograph(scene, pieces, pose, tanHalf, depth);
@@ -109,9 +116,9 @@ internal sealed class Photograph : IDisposable
     {
         FrustumVolume volume = FrustumVolume.FromPose(target, TanHalf, TanHalf, Near, Depth);
 
-        _scene.World.CarveInside(volume);
+        _scene.World.CarveInside(volume, PreciseReach);
         foreach (VoxelBody body in _scene.Bodies.ToList())
-            if (body.CarveInside(volume) > 0 && body.CountSolid() == 0)
+            if (body.CarveInside(volume, PreciseReach) > 0 && body.CountSolid() == 0)
                 _scene.RemoveBody(body);
 
         // The meshes are in each piece's own frame, so moving a piece leaves them valid

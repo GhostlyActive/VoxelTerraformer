@@ -16,6 +16,18 @@ internal static class VolumeCut
     public const float HalfDiagonal = 0.8660254f;
 
     /// <summary>
+    /// Is a voxel on a face too far from the eye to be cut? Out there it covers a few pixels,
+    /// while its cut would add a hundred-odd triangles for the stair of cells across it; so it
+    /// goes whole to the side its centre is on, <paramref name="inside"/> or not. Copy and carve
+    /// decide alike, which keeps their split exact.
+    /// </summary>
+    public static bool WholeBeyondReach(FrustumVolume volume, Vector3 center, float distance, float preciseReach, out bool inside)
+    {
+        inside = distance > 0f;
+        return Vector3.DistanceSquared(center, volume.Pose.Position) > preciseReach * preciseReach;
+    }
+
+    /// <summary>
     /// The field of one voxel with only its part inside (<paramref name="keepInside"/>) or outside
     /// the volume left. A null <paramref name="source"/> stands for a full voxel. Cell (i, j, k)
     /// has its centre at <paramref name="firstCell"/> + i * stepX + j * stepY + k * stepZ in world

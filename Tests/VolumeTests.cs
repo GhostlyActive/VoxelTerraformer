@@ -174,6 +174,46 @@ public class TurnedBodyTests
         }
     }
 
+    /// <summary>
+    /// Beyond the precise reach a voxel on a face goes whole to one side: neither the copy nor
+    /// the rest holds a sub-voxel shape, and every cell ends up in exactly one of them.
+    /// </summary>
+    [Fact]
+    public void BeyondThePreciseReachCopyAndCarveSplitWholeVoxels()
+    {
+        VoxelBody body = Turned();
+        Vector3 inside = body.ToWorld(new Vector3(16f, 16f, 16f));
+
+        CameraPose pose = CameraPose.FromLook(inside - new Vector3(2f, 0f, 0.5f), new Vector3(1f, 0f, 0.25f), Vector3.UnitY);
+        FrustumVolume volume = FrustumVolume.FromPose(pose, 3f, 3f, 2f, 40f);
+
+        var cells = new List<(Vector3 Point, bool Solid)>();
+        for (int y = 10; y < 22; y++)
+        for (int z = 10; z < 22; z++)
+        for (int x = 10; x < 22; x++)
+        for (int cell = 0; cell < SubVoxels.CellCount; cell += 7)
+        {
+            var sub = new Vector3(cell % 8, cell / 8 % 8, cell / 64) + new Vector3(0.5f);
+            Vector3 point = body.ToWorld(new Vector3(x, y, z) + sub * SubVoxels.CellSize);
+            cells.Add((point, body.IsSolidAt(point)));
+        }
+
+        VoxelBody copy = body.CopyInside(volume, preciseReach: 0f)!;
+        body.CarveInside(volume, preciseReach: 0f);
+
+        Assert.Equal(0, copy.RefinementCount);
+        Assert.Equal(0, body.RefinementCount);
+
+        foreach ((Vector3 point, bool solid) in cells)
+        {
+            bool rest = body.IsSolidAt(point);
+            bool copied = copy.IsSolidAt(point);
+
+            if (solid) Assert.True(rest ^ copied, $"{point} is in {(rest ? "both" : "neither")}");
+            else Assert.False(rest || copied, $"{point} was air");
+        }
+    }
+
     [Fact]
     public void ACopyIsCutDownToWhatItHolds()
     {
@@ -333,6 +373,54 @@ public class WorldVolumeTests
 
             Assert.True(inWorld || inPiece, $"gap at {point}");
             if (MathF.Abs(volume.SignedDistance(point)) > 0.2f) Assert.False(inWorld && inPiece, $"{point} is in both");
+        }
+    }
+
+    [Fact]
+    public void BeyondThePreciseReachTheGroundIsTakenInWholeBlocks()
+    {
+        using VoxelWorld world = Flat();
+        FrustumVolume volume = DownAtTheGround();
+
+        VoxelBody piece = world.CopyInside(volume, "photo", preciseReach: 0f)!;
+        Assert.Equal(0, piece.RefinementCount);
+
+        // A block comes along whole when its centre lies inside, and stays behind whole otherwise
+        foreach (Vector3 point in GroundSamples(volume))
+        {
+            Vector3 center = new Vector3(MathF.Floor(point.X), MathF.Floor(point.Y), MathF.Floor(point.Z)) + new Vector3(0.5f);
+            Assert.Equal(volume.SignedDistance(center) > 0f, piece.IsSolidAt(point));
+        }
+    }
+
+    [Fact]
+    public void BeyondThePreciseReachPuttingThePieceBackLeavesNeitherGapNorOverlap()
+    {
+        using VoxelWorld world = Flat();
+        FrustumVolume volume = DownAtTheGround();
+
+        VoxelBody piece = world.CopyInside(volume, "photo", preciseReach: 0f)!;
+        Assert.True(world.CarveInside(volume, preciseReach: 0f));
+
+        foreach (Vector3 point in GroundSamples(volume))
+            Assert.True(WorldSolid(world, point) ^ piece.IsSolidAt(point), $"{point} is in both or in neither");
+    }
+
+    [Fact]
+    public void OnlyBlocksWithinThePreciseReachAreCutFinely()
+    {
+        using VoxelWorld world = Flat();
+        FrustumVolume volume = DownAtTheGround();
+        const float reach = 5f;
+
+        VoxelBody piece = world.CopyInside(volume, "photo", reach)!;
+
+        Assert.True(piece.RefinementCount > 0, "nothing near the eye was cut finely");
+        foreach (int index in piece.Refinements.Keys)
+        {
+            (int x, int y, int z) = piece.Coordinates(index);
+            Vector3 center = piece.ToWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
+            Assert.True(Vector3.Distance(center, volume.Pose.Position) <= reach + 1e-3f, $"the block at {center} was cut finely beyond the reach");
         }
     }
 }

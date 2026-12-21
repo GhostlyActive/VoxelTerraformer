@@ -31,7 +31,13 @@ public sealed class InstantCameraGame : Game
     private const float RollSpeed = 1.4f;
 
     private const float MinDepth = 4f;
-    private const float MaxDepth = 96f;
+    private const float MaxDepth = 250f;
+
+    /// <summary>
+    /// How much one notch of the wheel stretches or shortens the photograph. A factor rather than
+    /// metres: short depths can still be set to the metre, and the far end is not a hundred notches away.
+    /// </summary>
+    private const float DepthStep = 1.12f;
 
     /// <summary>A low afternoon sun from the south-west: warm light on the city and the mountains behind it</summary>
     private const float SunAngle = 130f;
@@ -64,7 +70,7 @@ public sealed class InstantCameraGame : Game
         "WASD + mouse: walk and look, Shift sprints, Space jumps, hold it for the jetpack",
         "Hold LMB: raise the camera to the eye and aim | let go: take the photograph",
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
-        "Wheel, or two fingers on a trackpad: how deep the photograph reaches, 4 to 96 m",
+        "Wheel, or two fingers on a trackpad: how deep the photograph reaches, 4 to 250 m",
         "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
@@ -156,7 +162,7 @@ public sealed class InstantCameraGame : Game
             float wheel = Raylib.GetMouseWheelMove();
             if (wheel != 0f)
             {
-                _depth = Math.Clamp(_depth + wheel * 2f, MinDepth, MaxDepth);
+                _depth = Math.Clamp(_depth * MathF.Pow(DepthStep, wheel), MinDepth, MaxDepth);
                 Context.ShowStatus($"Photo depth {_depth:0} m"); // the status line shows even without the in-game readouts
             }
         }

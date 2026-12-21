@@ -12,16 +12,17 @@ public partial class VoxelWorld
     /// Copies what lies inside <paramref name="volume"/> into a free body, voxel for voxel: the
     /// body's grid is the world's grid moved and cut down to what it holds, so nothing is
     /// resampled, and it keeps the colours it had here. Blocks the volume's faces cut through keep
-    /// only their inside part, at sub-voxel precision. Null when nothing solid was inside, or
-    /// nothing there was loaded.
+    /// only their inside part, at sub-voxel precision, within <paramref name="preciseReach"/>
+    /// metres of the eye; further out each goes whole to the side its centre is on. Null when
+    /// nothing solid was inside, or nothing there was loaded.
     /// </summary>
-    public VoxelBody? CopyInside(FrustumVolume volume, string name)
+    public VoxelBody? CopyInside(FrustumVolume volume, string name, float preciseReach = float.PositiveInfinity)
     {
         if (!TryGetRange(volume, out (int X, int Y, int Z) min, out (int X, int Y, int Z) max)) return null;
 
         var kept = new List<VoxelBody.Voxel>();
 
-        ForEachSolidIn(volume, min, max, (x, y, z, _, id, field, fullyInside) =>
+        ForEachSolidIn(volume, min, max, preciseReach, (x, y, z, _, id, field, fullyInside) =>
         {
             if (!fullyInside)
             {
@@ -38,15 +39,16 @@ public partial class VoxelWorld
 
     /// <summary>
     /// Removes everything inside <paramref name="volume"/>, cutting the blocks on its faces at
-    /// sub-voxel precision. Returns whether anything changed.
+    /// sub-voxel precision within <paramref name="preciseReach"/> metres of the eye and whole
+    /// beyond, the same way <see cref="CopyInside"/> takes them. Returns whether anything changed.
     /// </summary>
-    public bool CarveInside(FrustumVolume volume)
+    public bool CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
     {
         if (!TryGetRange(volume, out (int X, int Y, int Z) min, out (int X, int Y, int Z) max)) return false;
 
         var touched = new Dictionary<ChunkCoord, (int Low, int High)>();
 
-        ForEachSolidIn(volume, min, max, (x, y, z, chunk, _, field, fullyInside) =>
+        ForEachSolidIn(volume, min, max, preciseReach, (x, y, z, chunk, _, field, fullyInside) =>
         {
             var (coord, lx, lz) = WorldToChunk(x, z);
 
@@ -71,8 +73,12 @@ public partial class VoxelWorld
 
     private delegate void SolidBlock(int x, int y, int z, Chunk chunk, int id, byte[]? field, bool fullyInside);
 
-    /// <summary>Every loaded solid block that reaches into the volume, and whether it lies inside entirely</summary>
-    private void ForEachSolidIn(FrustumVolume volume, (int X, int Y, int Z) min, (int X, int Y, int Z) max, SolidBlock visit)
+    /// <summary>
+    /// Every loaded solid block that reaches into the volume, and whether it lies inside entirely.
+    /// A block on a face further than <paramref name="preciseReach"/> from the eye counts as
+    /// entirely inside or not there at all, by <see cref="VolumeCut.WholeBeyondReach"/>.
+    /// </summary>
+    private void ForEachSolidIn(FrustumVolume volume, (int X, int Y, int Z) min, (int X, int Y, int Z) max, float preciseReach, SolidBlock visit)
     {
         for (int x = min.X; x <= max.X; x++)
         for (int z = min.Z; z <= max.Z; z++)
@@ -85,11 +91,19 @@ public partial class VoxelWorld
                 int id = chunk.GetLocal(lx, y, lz, Height);
                 if (!BlockRegistry.IsSolid(id)) continue;
 
-                float distance = volume.SignedDistance(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f));
+                var center = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
+                float distance = volume.SignedDistance(center);
                 if (distance < -VolumeCut.HalfDiagonal) continue;
 
+                bool fullyInside = distance > VolumeCut.HalfDiagonal;
+                if (!fullyInside && VolumeCut.WholeBeyondReach(volume, center, distance, preciseReach, out bool inside))
+                {
+                    if (!inside) continue;
+                    fullyInside = true;
+                }
+
                 byte[]? field = chunk.TryGetRefinement(lx, y, lz, Height, out byte[] stored) ? stored : null;
-                visit(x, y, z, chunk, id, field, distance > VolumeCut.HalfDiagonal);
+                visit(x, y, z, chunk, id, field, fullyInside);
             }
         }
     }
