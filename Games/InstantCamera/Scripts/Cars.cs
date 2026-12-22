@@ -25,7 +25,7 @@ internal interface ICarHost
 /// there are only wheels, and it lies where it lands otherwise. A whole car that finds itself
 /// on a street steers into the lane and is traffic again.
 /// </summary>
-internal sealed class Cars
+internal sealed partial class Cars
 {
     /// <summary>Metres around the player in which there is traffic, and beyond which a car is let go</summary>
     private const float TrafficRadius = 280f;
@@ -64,6 +64,9 @@ internal sealed class Cars
     private const float FreeSpeed = 8f;
 
     private const float GiveUpAfter = 2.5f;
+
+    /// <summary>Seconds after which the driver of a car that got nowhere tries once more</summary>
+    private const float TryAgainAfter = 20f;
 
     /// <summary>
     /// Metres of missing road a tyre rolls over without noticing. Where a piece of street was
@@ -234,6 +237,7 @@ internal sealed class Cars
             car.Physics.Wake();
             car.GaveUp = false;
             car.Stuck = 0f;
+            car.BackedOut = 0;
         }
     }
 
@@ -477,7 +481,8 @@ internal sealed class Cars
             if (!route.MayCross || noRoom) limit = MathF.Min(limit, SpeedToReach(0f, toLine - 0.3f));
         }
 
-        limit = MathF.Min(limit, SpeedToReach(0f, route.Gap - StandingGap));
+        limit = MathF.Min(limit, SpeedToReach(0f, route.Gap - (route.Ahead == InTheWay.GoingRound ? RoomForGoingRound : StandingGap)));
+        if (route.Swerve != 0f) limit = MathF.Min(limit, PassingSpeed);
 
         route.Speed = route.Speed < limit
             ? MathF.Min(limit, route.Speed + Acceleration * dt)
@@ -519,9 +524,29 @@ internal sealed class Cars
             route.Leaving = null;
         }
 
-        float fade = MathF.Exp(-2.5f * dt);
-        route.Aside *= fade;
-        route.Askew *= fade;
+        // Out of the lane on the way round something, and back into it; the car points the way it moves
+        bool goingRound = route.Swerve != 0f && !route.Bending && route.Along < route.SwerveUntil;
+        float aside = MoveTowards(route.Aside, goingRound ? route.Swerve : 0f, (goingRound ? route.SwerveSlope : ReturnSlope) * step);
+        float lean = step > 1e-4f ? MathF.Atan2(aside - route.Aside, step) : route.Lean;
+
+        route.Aside = aside;
+        route.Lean += (lean - route.Lean) * (1f - MathF.Exp(-10f * dt));
+        route.Askew *= MathF.Exp(-2.5f * dt);
+        if (!goingRound && aside == 0f) route.Swerve = 0f;
+
+        // All the way over: from here on the other lane is the car's own
+        if (route.ChangingTo is { } lane && goingRound && aside == route.Swerve)
+        {
+            if (route.MayCross) _rightOfWay.Leave(crossing, car);
+
+            route.Leg = route.Leg with { Lane = lane };
+            route.Lane = Course.Line(Roads.Start(route.Leg), Roads.End(route.Leg));
+            route.Aside = 0f;
+            route.Swerve = 0f;
+            route.ChangingTo = null;
+            route.MayCross = false;
+            PlanAhead(route);
+        }
 
         Pose(car);
 
@@ -548,12 +573,12 @@ internal sealed class Cars
         Route route = car.Route!;
         Vector2 at = route.Course.At(route.Along, out Vector2 direction);
 
-        if (route.Aside != 0f || route.Askew != 0f)
+        if (route.Aside != 0f || route.Askew != 0f || route.Lean != 0f)
         {
             var right = new Vector2(-direction.Y, direction.X);
             at += right * route.Aside;
 
-            (float sin, float cos) = MathF.SinCos(route.Askew);
+            (float sin, float cos) = MathF.SinCos(route.Askew + route.Lean);
             direction = direction * cos + right * sin;
         }
 
@@ -574,6 +599,7 @@ internal sealed class Cars
         Route route = car.Route!;
         Vector2 at = route.PointAhead(0f, out Vector2 direction);
         var right = new Vector2(-direction.Y, direction.X);
+        at += right * route.Aside;
 
         _space.Focus(new Vector3(at.X, Roads.Level, at.Y), LookSpots * LookStep + 8f, car.Body);
 
@@ -590,25 +616,34 @@ internal sealed class Cars
             return false;
         }
 
+        if (Touches(car))
+        {
+            Release(car, "it ran into something");
+            return false;
+        }
+
         float gap = float.MaxValue;
+        InTheWay there = InTheWay.Nothing;
         bool solid = false;
 
         for (int spot = 0; spot < LookSpots; spot++)
         {
             float ahead = LookFrom + spot * LookStep;
             Vector2 point = route.PointAhead(car.HalfLength + ahead, out Vector2 facing);
+            point += new Vector2(-facing.Y, facing.X) * route.AsideAhead(car.HalfLength + ahead);
 
-            bool blocked = !ClearAt(point, facing, sides: spot < 6);
-            bool player = !blocked && PlayerAt(point);
-            if (!blocked && !player) continue;
+            there = WhatIsAt(point, facing, sides: spot < 6);
+            solid = there != InTheWay.Nothing;
+            if (!solid && PlayerAt(point)) there = InTheWay.Traffic;
+            if (there == InTheWay.Nothing) continue;
 
             // Whatever it is could begin anywhere between this spot and the one before
             gap = ahead - LookStep * 0.5f;
-            solid = blocked;
             break;
         }
 
         route.Gap = gap;
+        route.Ahead = there;
 
         // Too close to stop for: the car is no longer driven, it crashes
         if (solid && route.Speed * route.Speed > 2f * HardBraking * MathF.Max(0f, gap) + 4f)
@@ -617,27 +652,14 @@ internal sealed class Cars
             return false;
         }
 
+        // Something that will not go away: round it, if there is a way
+        if (there == InTheWay.Obstacle && route.Swerve == 0f && !route.Bending) TryGoRound(car, gap);
+
         return true;
     }
 
-    /// <summary>
-    /// Is the road at a point free to drive over? Nothing solid at the height of a car's floor,
-    /// which every car has from end to end, nor at the height of its windows, and road to
-    /// drive on underneath.
-    /// </summary>
-    private bool ClearAt(Vector2 point, Vector2 facing, bool sides)
-    {
-        if (_space.IsSolid(new Vector3(point.X, Roads.Level + 0.38f, point.Y), out _)) return false;
-        if (_space.IsSolid(new Vector3(point.X, Roads.Level + 0.53f, point.Y), out _)) return false;
-        if (_space.IsSolid(new Vector3(point.X, Roads.Level + 1.3f, point.Y), out _)) return false;
-        if (!Carries(point, facing, 0.3f)) return false;
-
-        if (!sides) return true;
-
-        var right = new Vector2(-facing.Y, facing.X) * 0.8f;
-        return !_space.IsSolid(new Vector3(point.X + right.X, Roads.Level + 0.53f, point.Y + right.Y), out _) &&
-               !_space.IsSolid(new Vector3(point.X - right.X, Roads.Level + 0.53f, point.Y - right.Y), out _);
-    }
+    /// <summary>Is the road at a point free to drive over?</summary>
+    private bool ClearAt(Vector2 point, Vector2 facing, bool sides) => WhatIsAt(point, facing, sides) == InTheWay.Nothing;
 
     /// <summary>Is there road to roll on at a point, this far under its surface? A gap no longer than a tyre's footprint does not count as none.</summary>
     private bool Carries(Vector2 point, Vector2 facing, float below)
@@ -725,7 +747,9 @@ internal sealed class Cars
             car.Holding = false;
         }
 
-        physics.Braked = car.GaveUp || car.Holding;
+        // The foot on the brake: down hard once the driver has given up or stands behind something, lightly when the car is well over its speed
+        bool tooFast = able && Vector3.Dot(physics.Velocity, physics.Forward) > physics.TargetSpeed + 2.5f;
+        physics.Brake = car.GaveUp || car.Holding ? 1f : tooFast ? 0.3f : 0f;
 
         if (!physics.Asleep)
         {
@@ -746,12 +770,24 @@ internal sealed class Cars
             if (impact > 2.5f) Crashed?.Invoke(physics.Position, impact);
         }
 
-        // The engine pulls and the car gets nowhere: after a while the driver lets it be
-        bool trying = able && !car.Holding;
+        // The engine pulls and the car gets nowhere: after a while the driver lets it be. Creeping
+        // up behind somebody who is waiting is not that. Wheels in the air is: there is nothing to drive with.
         bool nowhere = physics.Asleep || physics.Velocity.LengthSquared() < 0.4f * 0.4f;
+        bool trying = able && !car.Holding && (physics.TargetSpeed > 1.5f || physics.WheelsDown == 0);
 
+        car.Backing = MathF.Max(0f, car.Backing - dt);
         car.Stuck = trying && nowhere ? car.Stuck + dt : 0f;
         if (car.Stuck > GiveUpAfter) car.GaveUp = true;
+
+        // Not for good: the way may have cleared since. On its wheels, a car is tried again every so often.
+        car.GivenUpFor = car.GaveUp ? car.GivenUpFor + dt : 0f;
+        if (car.GivenUpFor > TryAgainAfter && physics.Anatomy.Drives && physics.Up.Y > 0.9f && physics.WheelsDown >= 3)
+        {
+            car.GaveUp = false;
+            car.Stuck = 0f;
+            car.BackedOut = 0;
+            physics.Wake();
+        }
 
         // A car of the traffic, still whole, that has come to rest for good: nobody is coming to drive it away
         car.Stood = car.Whole && !car.Placed && nowhere ? car.Stood + dt : 0f;
@@ -772,8 +808,9 @@ internal sealed class Cars
         var facing = new Vector2(forward.X, forward.Z);
         var at = new Vector2(body.Position.X, body.Position.Z);
 
+        // Roughly upright at the height of the road. Half a car leans on its cut end, so it is its weight that is looked at.
         float wheelsAt = body.ToWorld(new Vector3(body.Size * 0.5f, CarModel.GroundRow, body.Size * 0.5f)).Y;
-        bool onRoad = physics.Up.Y > 0.9f && MathF.Abs(wheelsAt - Roads.Level) < 0.4f;
+        bool onRoad = physics.Up.Y > 0.85f && physics.Position.Y > Roads.Level + 0.1f && physics.Position.Y < Roads.Level + 1.4f;
 
         if (facing.LengthSquared() > 1e-6f) facing = Vector2.Normalize(facing);
 
@@ -791,10 +828,7 @@ internal sealed class Cars
 
         if (!onRoad || !Roads.TryFind(at, facing, out Leg leg, out float along, out float aside, out float askew))
         {
-            physics.Steer = 0f;
-            physics.TargetSpeed = FreeSpeed;
-            if (car.Holding) physics.Wake();
-            car.Holding = false;
+            SteerClear(car);
             return false;
         }
 
@@ -806,12 +840,22 @@ internal sealed class Cars
         _space.Focus(physics.Position, 22f, body);
 
         float gap = float.MaxValue;
+        InTheWay there = InTheWay.Nothing;
         for (float ahead = LookFrom; ahead < 16f; ahead += LookStep)
         {
-            if (ClearAt(at + facing * (car.HalfLength + ahead), facing, sides: ahead < 6f)) continue;
+            there = WhatIsAt(at + facing * (car.HalfLength + ahead), facing, sides: ahead < 6f);
+            if (there == InTheWay.Nothing) continue;
 
             gap = ahead - LookStep * 0.5f;
             break;
+        }
+
+        // Behind traffic it waits. Behind something that will not go away there is nothing to
+        // wait for: it gets round it by sight, and the lane has it back on the far side.
+        if (there == InTheWay.Obstacle && gap < FeelFor - 1f)
+        {
+            SteerClear(car);
+            return false;
         }
 
         physics.TargetSpeed = MathF.Min(FreeSpeed * (1f - 0.5f * MathF.Abs(steer) / 0.55f), SpeedToReach(0f, gap - StandingGap - 0.5f));

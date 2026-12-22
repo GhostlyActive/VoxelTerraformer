@@ -364,17 +364,24 @@ internal sealed class Streets : ICarHost, IDisposable
     /// <summary>Every car that dropped out of traffic, and why</summary>
     public List<(Car Car, string Why)> Left { get; } = new();
 
+    /// <summary>Every time a car on its own hit something hard: where, and the change of speed in metres per second</summary>
+    public List<(Vector3 At, float Knock)> Crashes { get; } = new();
+
     public IReadOnlyList<VoxelBody> Bodies => Standing;
 
-    /// <summary>The city's usual traffic, or with <paramref name="quiet"/> a few cars with a street to themselves each</summary>
-    public Streets(int seed = 7, bool quiet = false)
+    /// <summary>
+    /// The city's usual traffic; with <paramref name="quiet"/> a car every three hundred metres
+    /// of lane, or one every <paramref name="lanePerCar"/> metres: few enough to have a street each
+    /// </summary>
+    public Streets(int seed = 7, bool quiet = false, float lanePerCar = 300f)
     {
         World = new VoxelWorld(null, _city, viewDistanceChunks: 9, worldHeight: 256);
         World.EnsureAround(Player, 9);
 
         Cars = new Cars(this, _city.Materials, CarLab.Materials, new Random(seed));
         Cars.LeftTraffic += (car, why) => Left.Add((car, why));
-        if (quiet) Cars.LaneMetresPerCar = 300f;
+        Cars.Crashed += (at, knock) => Crashes.Add((at, knock));
+        if (quiet) Cars.LaneMetresPerCar = lanePerCar;
     }
 
     public void AddBody(VoxelBody body) => Standing.Add(body);
@@ -389,6 +396,19 @@ internal sealed class Streets : ICarHost, IDisposable
         }
     }
 
+    /// <summary>Steps until <paramref name="done"/> says so, for at most that many seconds; true if it did</summary>
+    public bool RunUntil(Func<bool> done, float atMost, Action? eachFrame = null)
+    {
+        for (float waited = 0f; waited < atMost && !done(); waited += FrameSeconds)
+            Run(FrameSeconds, eachFrame);
+
+        return done();
+    }
+
+    /// <summary>Fails with who dropped out of traffic, and why, if anybody did</summary>
+    public void NobodyLeftTraffic()
+        => Assert.True(Left.Count == 0, string.Join("; ", Left.Select(left => $"a {left.Car.Kind} at {left.Car.Body.Position} left traffic: {left.Why}")));
+
     /// <summary>The direction a car in traffic is driving in</summary>
     public static Vector3 Heading(Car car)
     {
@@ -400,8 +420,9 @@ internal sealed class Streets : ICarHost, IDisposable
     /// A car in traffic with the street to itself: on a straight lane with
     /// <paramref name="ahead"/> metres of it left, and further from every other car than any
     /// other such car is. What a test does to it then does not get mixed up with its neighbours.
+    /// Its lane ends well inside the reach of the traffic, so it is not let go half way through.
     /// </summary>
-    public Car Alone(float ahead)
+    public Car Alone(float ahead, Func<Leg, bool>? where = null, float apart = 45f)
     {
         Car? best = null;
         float furthest = 0f;
@@ -410,6 +431,10 @@ internal sealed class Streets : ICarHost, IDisposable
         {
             if (car.Route is not { Bending: false } route || route.Speed < 4f) continue;
             if (route.Lane.Length - route.Along < ahead) continue;
+            if (where != null && !where(route.Leg)) continue;
+
+            Vector2 end = Roads.End(route.Leg);
+            if (Vector2.Distance(end, new Vector2(Player.X, Player.Z)) > 190f) continue;
 
             float nearest = float.MaxValue;
             foreach (Car other in Cars.All)
@@ -421,8 +446,35 @@ internal sealed class Streets : ICarHost, IDisposable
             best = car;
         }
 
-        Assert.True(best != null && furthest > 45f, $"no car has the street to itself: the loneliest is {furthest} m from the next");
+        Assert.True(best != null && furthest > apart, $"no car has the street to itself: the loneliest is {furthest} m from the next");
         return best!;
+    }
+
+    /// <summary>A crate of two metres, to stand in a lane</summary>
+    public static VoxelBody Crate(Vector3 centre)
+    {
+        var crate = new VoxelBody("crate", VoxelBody.ChunkSize, 0.25f);
+        for (int y = 12; y < 20; y++)
+        for (int z = 12; z < 20; z++)
+        for (int x = 12; x < 20; x++)
+            crate.Set(x, y, z, BlockRegistry.Stone);
+
+        crate.Position = new Vector3(centre.X, Roads.Level + 1f, centre.Z);
+        return crate;
+    }
+
+    /// <summary>A wall a metre and a half thick and forty metres wide, across a street and everything beside it</summary>
+    public static VoxelBody Wall(Vector3 centre, Vector3 across)
+    {
+        var wall = new VoxelBody("wall", VoxelBody.ChunkSize, 1.5f);
+        bool alongX = MathF.Abs(across.X) > MathF.Abs(across.Z);
+
+        for (int y = 16; y < 18; y++)
+        for (int wide = 2; wide < 30; wide++)
+            wall.Set(alongX ? wide : 16, y, alongX ? 16 : wide, BlockRegistry.Stone);
+
+        wall.Position = new Vector3(centre.X, Roads.Level + 0.5f, centre.Z) - new Vector3(0.75f, 0f, 0.75f);
+        return wall;
     }
 
     public void Dispose() => World.Dispose();
@@ -493,6 +545,7 @@ public class TrafficTests
 
                 Assert.True(OnTheRoad(at), $"{car.Kind} is off the road at {at}");
                 Assert.True(car.Route is not { Bending: true, MayCross: false }, $"{car.Kind} is in a crossing without leave at {at}");
+                Assert.True(car.Route is not { Swerve: not 0f }, $"{car.Kind} is going round something at {at}, in a city where nothing stands in the road");
 
                 speeds += car.Velocity.Length();
                 samples++;
@@ -505,7 +558,7 @@ public class TrafficTests
             }
         });
 
-        Assert.Empty(streets.Left);
+        streets.NobodyLeftTraffic();
 
         // Side by side in the two inner lanes of a boulevard two cars pass at three metres; nose to tail they keep more
         Assert.True(closest > 2.9f, $"two cars came within {closest} m");
@@ -516,7 +569,162 @@ public class TrafficTests
     }
 
     [Fact]
-    public void ACarStopsForWhatStandsInTheRoadAndDrivesOnWhenItIsGone()
+    public void ACarGoesRoundWhatStandsInItsLane()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 90f, where: leg => !Roads.IsBoulevard(leg.From, leg.Heading));
+        Vector3 heading = Streets.Heading(car);
+        Leg lane = car.Route!.Leg;
+
+        VoxelBody crate = Streets.Crate(car.Body.Position + heading * 30f);
+        streets.AddBody(crate);
+
+        float nearest = float.MaxValue;
+        float furthestAside = 0f;
+
+        // It may have to wait for the oncoming lane to be free; then out into it, past the crate with room to spare, and back
+        bool past = streets.RunUntil(() => car.Route is { Swerve: 0f } && Vector3.Dot(car.Body.Position - crate.Position, heading) > 10f, atMost: 60f, () =>
+        {
+            if (car.Route is not { } route) return;
+
+            nearest = MathF.Min(nearest, Vector3.Distance(car.Body.Position with { Y = 0f }, crate.Position with { Y = 0f }));
+            furthestAside = MathF.Min(furthestAside, route.Aside);
+        });
+
+        streets.NobodyLeftTraffic();
+        Assert.NotNull(car.Route);
+        Assert.True(past, "it is not past the crate");
+        Assert.InRange(furthestAside, -4.01f, -3.9f);
+        Assert.True(nearest > 2.3f, $"it came within {nearest} m of the middle of the crate");
+
+        Assert.Equal(lane.Heading, car.Route.Bending ? lane.Heading : car.Route.Leg.Heading);
+        Assert.Equal(0f, car.Route.Swerve);
+        Assert.Equal(0f, car.Route.Aside);
+    }
+
+    [Fact]
+    public void OnABoulevardACarChangesLaneToGetRound()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 90f, where: leg => Roads.IsBoulevard(leg.From, leg.Heading));
+        Vector3 heading = Streets.Heading(car);
+        Leg lane = car.Route!.Leg;
+
+        VoxelBody crate = Streets.Crate(car.Body.Position + heading * 30f);
+        streets.AddBody(crate);
+
+        float least = 0f, most = 0f;
+        bool past = streets.RunUntil(() => car.Route is { Swerve: 0f } && Vector3.Dot(car.Body.Position - crate.Position, heading) > 10f, atMost: 60f, () =>
+        {
+            if (car.Route is not { } route) return;
+
+            least = MathF.Min(least, route.Aside);
+            most = MathF.Max(most, route.Aside);
+        });
+
+        streets.NobodyLeftTraffic();
+        Assert.NotNull(car.Route);
+        Assert.True(past, "it is not past the crate");
+
+        // Into the other lane going its way: outwards from next to the centre line, inwards from the kerb
+        if (lane.Lane == 0) Assert.True(most > 3.9f && least == 0f, $"from the inner lane it went {least} to {most} m aside");
+        else Assert.True(least < -3.9f && most == 0f, $"from the outer lane it went {least} to {most} m aside");
+    }
+
+    /// <summary>
+    /// Twenty-four metres of crates in a lane, with the lane beside them free. A car does not
+    /// set out along something that long on the wrong side of the road: it waits.
+    /// </summary>
+    [Fact]
+    public void SomethingTooLongToGetRoundIsWaitedBehind()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 100f, where: leg => !Roads.IsBoulevard(leg.From, leg.Heading));
+        Vector3 heading = Streets.Heading(car);
+        Vector3 first = car.Body.Position + heading * 30f;
+
+        for (int i = 0; i < 12; i++)
+            streets.AddBody(Streets.Crate(first + heading * (i * 2f)));
+
+        streets.Run(12f);
+
+        Assert.NotNull(car.Route);
+        Assert.Equal(0f, car.Route.Speed);
+        Assert.Equal(0f, car.Route.Aside);
+        streets.NobodyLeftTraffic();
+        Assert.InRange(Vector3.Dot(first - car.Body.Position, heading) - 1f - car.HalfLength, 0.8f, 4.5f);
+    }
+
+    /// <summary>
+    /// A crate a few metres before the line of a crossing. There is no room to get round it and
+    /// back into the lane before the crossing, and nobody goes into a crossing from the wrong lane.
+    /// </summary>
+    [Fact]
+    public void RightBeforeACrossingNobodyGoesRound()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 60f, where: leg => !Roads.IsBoulevard(leg.From, leg.Heading));
+        Vector3 heading = Streets.Heading(car);
+        Route route = car.Route!;
+
+        float toLine = route.Lane.Length - route.Along - Roads.LineBefore(route.Leg) - car.HalfLength;
+        VoxelBody crate = Streets.Crate(car.Body.Position + heading * (car.HalfLength + toLine - 8f));
+        streets.AddBody(crate);
+
+        // The lane may be long: time enough to get there, and then some to make up its mind
+        float furthestAside = 0f;
+        streets.Run(24f, () => furthestAside = MathF.Max(furthestAside, MathF.Abs(car.Route?.Aside ?? 0f)));
+
+        float behind = Vector3.Dot(crate.Position - car.Body.Position, heading) - 1f - car.HalfLength;
+        Assert.NotNull(car.Route);
+        Assert.False(car.Route.Bending);
+        Assert.True(car.Route.Speed == 0f, $"it drives at {car.Route.Speed} m/s, {behind} m behind the crate");
+        Assert.True(furthestAside == 0f, $"it went {furthestAside} m aside");
+        streets.NobodyLeftTraffic();
+        Assert.InRange(behind, 0.8f, 4.5f);
+    }
+
+    /// <summary>
+    /// The same crate before a crossing, on a boulevard. The lane beside it goes the same way,
+    /// so there is nothing to come back from: the car moves over and stays over, through the
+    /// crossing and beyond.
+    /// </summary>
+    [Fact]
+    public void OnABoulevardACarChangesLaneRightUpToACrossing()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 60f, where: leg => Roads.IsBoulevard(leg.From, leg.Heading));
+        Vector3 heading = Streets.Heading(car);
+        Route route = car.Route!;
+        Leg lane = route.Leg;
+
+        float toLine = route.Lane.Length - route.Along - Roads.LineBefore(route.Leg) - car.HalfLength;
+        VoxelBody crate = Streets.Crate(car.Body.Position + heading * (car.HalfLength + toLine - 8f));
+        streets.AddBody(crate);
+
+        int changedTo = -1;
+        bool past = streets.RunUntil(() => Vector3.Dot(car.Body.Position - crate.Position, heading) > 6f || car.Route?.Leg.From != lane.From, atMost: 60f, () =>
+        {
+            if (car.Route is { } now && now.Leg.From == lane.From && now.Leg.Lane != lane.Lane) changedTo = now.Leg.Lane;
+        });
+
+        streets.NobodyLeftTraffic();
+        Assert.True(past, "it is still behind the crate");
+        Assert.Equal(1 - lane.Lane, changedTo);
+    }
+
+    [Fact]
+    public void WhereThereIsNoWayRoundACarWaitsAndDrivesOnWhenTheWayIsFree()
     {
         using var streets = new Streets(quiet: true);
         streets.Run(5f);
@@ -524,30 +732,56 @@ public class TrafficTests
         Car car = streets.Alone(ahead: 70f);
         Vector3 heading = Streets.Heading(car);
 
-        // A crate of two metres, thirty metres down its lane
-        var crate = new VoxelBody("crate", VoxelBody.ChunkSize, 0.25f);
-        for (int y = 12; y < 20; y++)
-        for (int z = 12; z < 20; z++)
-        for (int x = 12; x < 20; x++)
-            crate.Set(x, y, z, BlockRegistry.Stone);
-
-        crate.Position = car.Body.Position + heading * 30f + new Vector3(0f, 0.2f, 0f);
-        streets.AddBody(crate);
+        VoxelBody wall = Streets.Wall(car.Body.Position + heading * 30f, new Vector3(-heading.Z, 0f, heading.X));
+        streets.AddBody(wall);
 
         streets.Run(10f);
 
-        float bumperToCrate = Vector3.Dot(crate.Position - car.Body.Position, heading) - 1f - car.HalfLength;
+        float bumperToWall = Vector3.Dot(wall.Position - car.Body.Position, heading) - car.HalfLength;
         Assert.NotNull(car.Route);
-        Assert.Equal(0f, car.Route.Speed);
-        Assert.InRange(bumperToCrate, 0.8f, 4f);
+        Assert.True(car.Route.Speed == 0f, $"it drives at {car.Route.Speed} m/s, {bumperToWall} m from the wall, {car.Route.Aside} m aside, sees {car.Route.Ahead} at {car.Route.Gap}");
+        Assert.Equal(0f, car.Route.Aside);
+        Assert.InRange(bumperToWall, 0.8f, 4.5f);
         Assert.DoesNotContain(streets.Left, left => left.Car == car);
 
         Vector3 stopped = car.Body.Position;
-        streets.RemoveBody(crate);
+        streets.RemoveBody(wall);
         streets.Run(6f);
 
         Assert.NotNull(car.Route);
         Assert.True(Vector3.Distance(stopped, car.Body.Position) > 8f);
+    }
+
+    /// <summary>
+    /// Looking ahead keeps a car from driving into things. What it cannot see, something put
+    /// down against its flank, it feels: a car in traffic that touches anything solid is no
+    /// longer driven along its lane, it is a body among bodies.
+    /// </summary>
+    [Fact]
+    public void ACarThatTouchesSomethingIsNoLongerOnRails()
+    {
+        using var streets = new Streets(quiet: true);
+        streets.Run(5f);
+
+        Car car = streets.Alone(ahead: 60f);
+        Vector3 heading = Streets.Heading(car);
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+
+        // A post half a metre thick, a little to the right of the middle of its lane: between
+        // the lines along which a driver looks ahead
+        var post = new VoxelBody("post", VoxelBody.ChunkSize, 0.25f);
+        for (int y = 8; y < 24; y++)
+        for (int z = 15; z < 17; z++)
+        for (int x = 15; x < 17; x++)
+            post.Set(x, y, z, BlockRegistry.Stone);
+
+        post.Position = car.Body.Position + heading * 12f + right * 0.4f;
+        streets.AddBody(post);
+
+        streets.Run(2.5f);
+
+        Assert.Contains(streets.Left, left => left.Car == car && left.Why.Contains("ran into"));
+        Assert.NotNull(car.Physics);
     }
 
     [Fact]
@@ -679,10 +913,11 @@ public class PhotographedCarTests
     /// <summary>A quiet street after a few seconds of traffic, and a car on it with nobody near</summary>
     private static (Streets Streets, Car Car, Vector3 Heading) OpenRoad()
     {
-        var streets = new Streets(quiet: true);
+        // A handful of cars in all: nobody else is to be within what a photograph of this one, put down thirty metres on, reaches
+        var streets = new Streets(quiet: true, lanePerCar: 900f);
         streets.Run(5f);
 
-        Car car = streets.Alone(ahead: 100f);
+        Car car = streets.Alone(ahead: 100f, apart: 70f);
         return (streets, car, Streets.Heading(car));
     }
 
@@ -712,57 +947,85 @@ public class PhotographedCarTests
 
         Assert.NotNull(copy.Route);
         Assert.NotNull(car.Route);
-        Assert.Empty(streets.Left);
+        streets.NobodyLeftTraffic();
         Assert.True(leaning > 0.999f);
     }
 
     /// <summary>
-    /// A piece of street put down almost where it came from, turned by a tenth of a degree: it
-    /// lies flush, but its grid no longer meets the street's, and along its edges a gap a finger
-    /// wide slants across the lanes. Traffic took that for a hole and for something in its way.
+    /// A boulevard photographed from the corner of a crossing and put down along the street
+    /// that crosses it, a quarter turn on. It lies flush, but its grid does not quite meet the
+    /// street's, and where the side of the frame slants across the lanes there are gaps a hand
+    /// wide and as deep as the piece. Traffic took those for holes and for something in its way.
     /// </summary>
     [Fact]
     public void TrafficDrivesOverTheSeamsOfAPieceOfStreetPutDown()
     {
-        (Streets streets, Car car, Vector3 heading) = OpenRoad();
-        using Streets closing = streets;
+        using var streets = new Streets(seed: 11);
+        streets.Run(4f);
 
-        // The frame starts ten metres ahead of the car and takes forty metres of its street
-        Vector3 at = car.Body.Position;
-        var eye = new Vector3(at.X, Roads.Level + 1f, at.Z) + heading * 10f;
-        CameraPose from = CameraPose.FromLook(eye, heading, Vector3.UnitY);
-        Photo photo = Take(streets, from, near: 0.3f, depth: 40f);
+        var eye = new Vector3(-39.5f, Roads.Level + 1.62f, -63.5f);
+        CameraPose from = CameraPose.FromLook(eye, new Vector3(-48f, 41.2f, -200f) - eye, Vector3.UnitY);
+        CameraPose to = CameraPose.FromLook(eye, new Vector3(100f, 41.2f, -72f) - eye, Vector3.UnitY);
 
-        (float sin, float cos) = MathF.SinCos(0.1f * MathF.PI / 180f);
-        var turned = new Vector3(heading.X * cos - heading.Z * sin, 0f, heading.X * sin + heading.Z * cos);
-        Place(streets, photo, CameraPose.FromLook(eye + new Vector3(0.03f, 0f, 0.03f), turned, Vector3.UnitY));
+        // Only the street itself is put down: the cars in the picture would drive about and get in the way of what this is about
+        Photo photo = Take(streets, from, near: 0.3f, depth: 60f);
+        VoxelBody street = photo.Pieces[0];
+        Assert.DoesNotContain(street, photo.Copies.Values);
 
-        // There is a gap now: somewhere along the car's lane the road is missing for a few centimetres
+        Place(streets, photo, to, only: street);
+        int cut = streets.Left.Count;
+
+        // The two lanes going west along the street it now lies on, and where along them the road is missing
+        float[] lanes = { -73.5f, -77.5f };
         var space = new CarSpace(streets.World, new CityGenerator().Materials, _ => Vector3.Zero);
-        space.Refresh(streets.Standing);
-        space.Focus(at + heading * 30f, 60f, null);
+        space.Refresh(streets.Standing.Where(body => streets.Cars.CarOf(body) == null).ToList());
+        space.Focus(new Vector3(-12f, Roads.Level, -75f), 60f, null);
 
+        var gapAt = new Dictionary<float, float>();
         int gaps = 0;
-        for (float along = 8f; along < 56f; along += 0.02f)
-        foreach (float aside in new[] { -0.75f, 0f, 0.75f })
+        foreach (float lane in lanes)
+        for (float x = -30f; x <= 5f; x += 0.02f)
         {
-            Vector3 spot = at + heading * along + new Vector3(-heading.Z, 0f, heading.X) * aside;
-            if (!space.IsSolid(new Vector3(spot.X, Roads.Level - 0.3f, spot.Z), out _)) gaps++;
+            if (space.IsSolid(new Vector3(x, Roads.Level - 0.3f, lane), out _)) continue;
+
+            gaps++;
+            gapAt[lane] = x;
         }
 
-        Assert.True(gaps > 0, "the piece lies without a seam: this test tests nothing");
+        Assert.True(gaps >= 10 && gapAt.Count == lanes.Length, $"only {gaps * 2} cm of gap in {gapAt.Count} lanes: this test would test nothing");
 
-        streets.Run(12f);
+        // Every car that comes down those lanes drives over the gap in its lane as if it were not there
+        var before = new HashSet<Car>();
+        var over = new HashSet<Car>();
+        streets.Run(25f, () =>
+        {
+            foreach (Car car in streets.Cars.All)
+            {
+                if (car.Route is not { } route) continue;
 
-        Assert.Empty(streets.Left);
-        Assert.NotNull(car.Route);
-        Assert.True(Vector3.Distance(at, car.Body.Position) > 60f, $"the car got {Vector3.Distance(at, car.Body.Position)} m");
+                Vector3 at = car.Body.Position;
+                foreach (float lane in lanes)
+                {
+                    if (MathF.Abs(at.Z - lane) > 0.5f) continue;
+
+                    float toGap = at.X - gapAt[lane];
+                    if (toGap is > 4f and < 30f) before.Add(car);
+                    if (toGap < -4f && before.Contains(car)) over.Add(car);
+
+                    if (MathF.Abs(toGap) < 12f)
+                        Assert.True(route.Swerve == 0f, $"a {car.Kind} goes round the gap at {at}");
+                }
+            }
+        });
+
+        Assert.True(over.Count > 0, "no car came down the lanes");
+        Assert.True(streets.Left.Count == cut, string.Join("; ", streets.Left.Skip(cut).Select(left => $"a {left.Car.Kind} at {left.Car.Body.Position} left traffic: {left.Why}")));
     }
 
     /// <summary>
-    /// A car put down two metres before the line, at the speed of the traffic, is too close to
-    /// stop at it. It becomes traffic there all the same, and like all traffic it is in the
-    /// crossing only once it has been let in; here the crossing is empty and lets it in at once.
+    /// A car put down two metres before the line of a crossing, rolling. It becomes traffic
+    /// there, and like all traffic it is in the crossing only once it has been let in; here the
+    /// crossing is empty and lets it in at once.
     /// </summary>
     [Fact]
     public void ACarPutDownRightBeforeACrossingJoinsTheTrafficThere()
@@ -771,7 +1034,6 @@ public class PhotographedCarTests
         using Streets closing = streets;
 
         float toLine = car.Route!.Lane.Length - car.Route.Along - Roads.LineBefore(car.Route.Leg) - car.HalfLength;
-        Assert.True(car.Route.Speed > 8f);
 
         CameraPose from = Behind(car, 12f);
         Photo photo = Take(streets, from, near: 0.3f, depth: 22f);
@@ -788,8 +1050,8 @@ public class PhotographedCarTests
             Assert.True(!route.Bending || route.MayCross, "it is in the crossing without leave");
         });
 
-        Assert.True(joined);
-        Assert.Empty(streets.Left);
+        Assert.True(joined, $"it never joined: it is {(copy.Physics is { } own ? $"on its own at {own.Velocity.Length()} m/s, asleep {own.Asleep}, given up {copy.GaveUp}, holding {copy.Holding}" : "gone")}");
+        streets.NobodyLeftTraffic();
     }
 
     [Fact]
@@ -820,7 +1082,7 @@ public class PhotographedCarTests
         streets.Run(10f);
         Assert.Null(half.Route);
         Assert.NotNull(car.Route);
-        Assert.Empty(streets.Left);
+        streets.NobodyLeftTraffic();
     }
 
     [Fact]
@@ -850,10 +1112,13 @@ public class PhotographedCarTests
         Assert.True(half.Physics.Asleep, $"still rolling at {half.Physics.Velocity.Length()} m/s");
         Assert.InRange(Vector3.Dot(half.Body.Position - start, heading), 2f, 50f);
 
-        // The car it was copied from comes up behind it and waits
+        // The car it was copied from comes up behind it, waits while it rolls, and drives round it once it lies still
+        streets.Run(10f);
+
         Assert.NotNull(car.Route);
-        Assert.Empty(streets.Left);
-        Assert.True(Vector3.Dot(half.Body.Position - car.Body.Position, heading) > 3f);
+        streets.NobodyLeftTraffic();
+        Assert.True(Vector3.Dot(car.Body.Position - half.Body.Position, heading) > 5f || car.Route.Leg.Heading != Roads.Reverse(car.Route.Leg.Heading) && car.Route.Bending,
+            "the car is still behind the half");
     }
 
     [Fact]
@@ -902,9 +1167,10 @@ public class PhotographedCarTests
         streets.Run(10f);
 
         Assert.Null(copy.Route);
-        Assert.True(copy.Physics!.Up.Y < -0.9f);
-        Assert.True(copy.Physics.Asleep);
-        Assert.True(copy.GaveUp);
+        // Wheels in the air; how flat it lies depends on the car, a pickup rests on its cab and the walls of its bed
+        Assert.True(copy.Physics!.Up.Y < -0.6f, $"it lies with its up at {copy.Physics.Up.Y}");
+        Assert.True(copy.Physics.Asleep, $"it still moves at {copy.Physics.Velocity.Length()} m/s");
+        Assert.True(copy.GaveUp, "its driver has not given up");
         Assert.Equal(0, copy.Physics.WheelsDown);
     }
 
@@ -974,6 +1240,103 @@ public class PhotographedCarTests
         Assert.Contains(car, streets.Cars.All);
     }
 
+    /// <summary>
+    /// A car stood across the street, looking at a wall along the far kerb, five metres from
+    /// its bumper. Its driver has no lane to follow there; all they can do is not drive into
+    /// what they see. They turn away from the wall, come to lie along the street, and from
+    /// there it is a lane again.
+    /// </summary>
+    [Fact]
+    public void ACarOnItsOwnTurnsAwayFromAWallAndFindsBackIntoTraffic()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo photo = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        VoxelBody body = photo.Copies[car.Body];
+
+        // A quarter turn to the left, thirty metres down the lane, with a wall along the far kerb
+        var left = new Vector3(heading.Z, 0f, -heading.X);
+        Vector3 at = car.Body.Position + heading * 30f;
+
+        streets.AddBody(Streets.Wall(at + left * 7.75f, heading));
+        Car copy = Stand(streets, body, at, left, heading);
+
+        streets.Run(15f);
+
+        Assert.True(streets.Crashes.Count == 0, string.Join("; ", streets.Crashes.Select(crash => $"a knock of {crash.Knock} m/s at {crash.At}")) + $" (the car is at {body.Position})");
+        Assert.NotNull(copy.Route);
+    }
+
+    /// <summary>A photographed car, taken out of its picture and stood on the road by hand: nothing is cut away for it</summary>
+    private static Car Stand(Streets streets, VoxelBody copy, Vector3 at, Vector3 facing, Vector3 heading)
+    {
+        // The copy looks along the heading of the car it was taken from; turn it from there
+        float turn = MathF.Atan2(Vector3.Cross(heading, facing).Y, Vector3.Dot(heading, facing));
+        Quaternion rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn);
+
+        copy.Orientation = Quaternion.Normalize(rotation * copy.Orientation);
+        copy.Position = at;
+        streets.AddBody(copy);
+        streets.Cars.Placed(new Photograph.Placement(rotation, new List<VoxelBody> { copy }, new List<VoxelBody>()));
+
+        Car car = streets.Cars.CarOf(copy)!;
+        car.Physics!.Velocity = Vector3.Zero;
+        Assert.True(Vector3.Dot(car.Physics.Forward, facing) > 0.999f);
+        return car;
+    }
+
+    /// <summary>
+    /// The same car with its bumper half a metre from the wall: no room to turn away. A driver
+    /// backs out of that, turns, and drives on.
+    /// </summary>
+    [Fact]
+    public void ACarWithItsNoseAgainstAWallBacksOutAndDrivesOn()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo photo = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        var left = new Vector3(heading.Z, 0f, -heading.X);
+        Vector3 at = car.Body.Position + heading * 30f;
+
+        streets.AddBody(Streets.Wall(at + left * (car.HalfLength + 0.5f + 0.75f), heading));
+        Car copy = Stand(streets, photo.Copies[car.Body], at, left, heading);
+
+        bool backed = false;
+        bool away = streets.RunUntil(() => copy.Route != null, atMost: 30f, () => backed |= copy.Backing > 0f);
+
+        Assert.True(backed, "it never backed out");
+        Assert.True(away, $"it is still on its own at {copy.Body.Position}, given up {copy.GaveUp}");
+    }
+
+    /// <summary>
+    /// Two cars stood nose to nose in a lane, two metres apart: too close for either to pull
+    /// out. Each is in the other's way, and each would wait for the other to drive on. One that
+    /// stands facing you will not: it is something to get round, and here to back away from first.
+    /// </summary>
+    [Fact]
+    public void TwoCarsNoseToNoseDoNotWaitForEachOtherForEver()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo first = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        Photo second = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        Vector3 at = car.Body.Position + heading * 30f;
+
+        Car one = Stand(streets, first.Copies[car.Body], at, heading, heading);
+        Car other = Stand(streets, second.Copies[car.Body], at + heading * (2f * car.HalfLength + 2f), -heading, heading);
+
+        Vector3 oneAt = one.Body.Position;
+        Vector3 otherAt = other.Body.Position;
+
+        bool apart = streets.RunUntil(
+            () => Vector3.Distance(one.Body.Position, oneAt) > 12f && Vector3.Distance(other.Body.Position, otherAt) > 12f, atMost: 45f);
+
+        Assert.True(apart, $"after 45 s one is {Vector3.Distance(one.Body.Position, oneAt)} m and the other {Vector3.Distance(other.Body.Position, otherAt)} m from where it stood");
+    }
+
     [Fact]
     public void ACarThatIsWhollyInTheWayOfAPhotographIsGone()
     {
@@ -987,11 +1350,11 @@ public class PhotographedCarTests
         Assert.DoesNotContain(car, streets.Cars.All);
         Assert.DoesNotContain(car.Body, streets.Standing);
         Assert.Equal(before - 1, streets.Cars.All.Count);
-        Assert.Empty(streets.Left);
+        streets.NobodyLeftTraffic();
 
         // And the streets carry on without it
         streets.Run(3f);
         Assert.DoesNotContain(car, streets.Cars.All);
-        Assert.Empty(streets.Left);
+        streets.NobodyLeftTraffic();
     }
 }

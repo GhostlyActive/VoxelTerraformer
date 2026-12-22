@@ -67,6 +67,13 @@ internal sealed class CarPhysics
     /// <summary>Newtons the engine can put on the road through all wheels together</summary>
     private const float EngineForce = 5200f;
 
+    /// <summary>
+    /// The share of that with which the engine holds a car back that is faster than it is meant
+    /// to be. Braking is the brake's job: an engine that held back as hard as it pulls stood
+    /// half a car, on its one axle, on its nose.
+    /// </summary>
+    private const float EngineBraking = 0.35f;
+
     /// <summary>Metres a wheel can be pushed up into the car beyond where it rides: after that the car sits on its bump stops</summary>
     public const float SpringTravel = 0.09f;
 
@@ -130,10 +137,10 @@ internal sealed class CarPhysics
     /// <summary>The engine runs and pulls towards <see cref="TargetSpeed"/></summary>
     public bool Powered { get; set; }
 
-    /// <summary>The wheels are locked</summary>
-    public bool Braked { get; set; }
+    /// <summary>How hard the brake is on, from 0 to 1, where the wheels are locked</summary>
+    public float Brake { get; set; }
 
-    /// <summary>Metres per second the engine aims for, along the car</summary>
+    /// <summary>Metres per second the engine aims for, along the car; negative in reverse</summary>
     public float TargetSpeed { get; set; }
 
     /// <summary>Radians the front wheels are turned; positive is to the right</summary>
@@ -607,15 +614,17 @@ internal sealed class CarPhysics
                 float wanted;
                 float limit;
 
-                if (Braked)
+                if (Brake > 0f)
                 {
                     wanted = -rolling;
-                    limit = TreadGrip * pressing;
+                    limit = Brake * TreadGrip * pressing;
                 }
                 else if (engine)
                 {
+                    // Pulling the way it is meant to go, forwards or in reverse, or holding back a car that is too fast
                     wanted = TargetSpeed - rolling;
-                    limit = MathF.Min(TreadGrip * pressing, enginePerPoint);
+                    bool holdingBack = TargetSpeed >= 0f ? wanted < 0f : wanted > 0f;
+                    limit = MathF.Min(TreadGrip * pressing, enginePerPoint * (holdingBack ? EngineBraking : 1f));
                 }
                 else
                 {

@@ -445,6 +445,24 @@ public class CarPhysicsTests
         Assert.True(physics.Up.Y > 0.9f);
     }
 
+    /// <summary>
+    /// Faster than its driver wants, half a car is held back by its engine, through the one
+    /// axle it has left. Held back as hard as the engine can pull, it stood on its nose.
+    /// </summary>
+    [Fact]
+    public void TheEngineHoldsHalfACarBackWithoutStandingItOnItsNose()
+    {
+        VoxelBody body = CarLab.FrontHalf();
+        CarPhysics physics = CarLab.Start(body, powered: true, velocity: new Vector3(13f, 0f, 0f));
+        physics.TargetSpeed = 6f;
+
+        float nose = 1f;
+        CarLab.Run(physics, body, CarLab.Flat, 5f, () => nose = MathF.Min(nose, physics.Forward.Y));
+
+        Assert.True(nose > -0.12f, $"its nose went down to {nose}");
+        Assert.InRange(physics.Velocity.X, 5.5f, 6.5f);
+    }
+
     [Fact]
     public void TheHalfWithoutTheEngineStaysWhereItIsOnTheFlat()
     {
@@ -484,7 +502,7 @@ public class CarPhysicsTests
     {
         VoxelBody body = CarLab.Car(CarKind.Sedan, lift: 0.3f);
         CarPhysics physics = CarLab.Start(body);
-        physics.Braked = true;
+        physics.Brake = 1f;
 
         CarLab.Run(physics, body, Slope(8f, sideways: 0.05f), 1.5f);
         Vector3 settled = physics.Position;
@@ -681,7 +699,7 @@ public class CarPhysicsTests
         physics.Spin = new Vector3(aboutZ, aboutX, aboutY) * 2f;
 
         // On the brake, or a car that lands on its wheels would roll on for half a minute
-        physics.Braked = true;
+        physics.Brake = 1f;
 
         float lowest = float.MaxValue;
         CarLab.Run(physics, body, CarLab.Flat, 14f, () => lowest = MathF.Min(lowest, physics.Position.Y));

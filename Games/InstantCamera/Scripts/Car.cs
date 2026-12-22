@@ -25,14 +25,28 @@ internal sealed class Car
     /// <summary>Seconds the engine has been pulling without the car getting anywhere</summary>
     public float Stuck { get; set; }
 
-    /// <summary>The driver gave up on a car that is stuck: engine off, brake on, until something around it changes</summary>
+    /// <summary>The driver gave up on a car that is stuck: engine off, brake on, until something around it changes or they try again</summary>
     public bool GaveUp { get; set; }
+
+    /// <summary>Seconds since the driver gave up</summary>
+    public float GivenUpFor { get; set; }
 
     /// <summary>Put down with a photograph. Such a car is the player's and stays, whatever becomes of it.</summary>
     public bool Placed { get; init; }
 
     /// <summary>Seconds it has not moved from the spot, in traffic or out of it</summary>
     public float Stood { get; set; }
+
+    /// <summary>
+    /// Seconds the driver still backs out of where the car is stuck nose first, and the way the
+    /// wheels are turned for it: away from the side the car is to point to afterwards
+    /// </summary>
+    public float Backing { get; set; }
+    public float BackingSteer { get; set; }
+
+    /// <summary>Where the car last had to back out, and how often it has had to there: a few times, then the driver gives up</summary>
+    public Vector3 BackedOutAt { get; set; }
+    public int BackedOut { get; set; }
 
     /// <summary>On a street behind something that is in the way: standing on the brake until the way is free</summary>
     public bool Holding { get; set; }
@@ -73,12 +87,50 @@ internal sealed class Route
     /// <summary>The crossing just passed, kept until the car's tail is out of it</summary>
     public Crossing? Leaving { get; set; }
 
+    /// <summary>What the car last saw in its way</summary>
+    public InTheWay Ahead { get; set; }
+
     /// <summary>
-    /// A car that came back into traffic from somewhere beside its lane: metres to the right of
-    /// the lane and radians to the right of its direction, fading out as it drives.
+    /// Metres the car is to the right of its lane: after coming back into traffic from beside
+    /// it, or on its way round something
     /// </summary>
     public float Aside { get; set; }
+
+    /// <summary>Radians a car that came back into traffic still points to the right of its lane, fading out</summary>
     public float Askew { get; set; }
+
+    /// <summary>Radians the car points off its lane because it is moving aside, to the right</summary>
+    public float Lean { get; set; }
+
+    /// <summary>
+    /// Going round something: how many metres to the right of its lane the car drives until it
+    /// is <see cref="SwerveUntil"/> along the lane, and how many metres aside it moves per
+    /// metre driven to get there. 0 while it keeps to its lane.
+    /// </summary>
+    public float Swerve { get; set; }
+    public float SwerveUntil { get; set; }
+    public float SwerveSlope { get; set; }
+
+    /// <summary>
+    /// The lane the car is moving over into for good, on a street with two lanes each way; null
+    /// when it goes round something to come back into its own.
+    /// </summary>
+    public int? ChangingTo { get; set; }
+
+    /// <summary>Where the car will be, in metres to the right of its lane, that many metres further on</summary>
+    public float AsideAhead(float ahead)
+    {
+        const float back = 0.45f;
+
+        float left = Swerve != 0f && !Bending ? MathF.Max(0f, SwerveUntil - Along) : 0f;
+        float out_ = MathF.Min(ahead, left);
+
+        float aside = Towards(Aside, Swerve, SwerveSlope * out_);
+        return Towards(left > 0f ? aside : Aside, 0f, back * (ahead - out_));
+
+        static float Towards(float value, float target, float step)
+            => MathF.Abs(target - value) <= step ? target : value + MathF.Sign(target - value) * step;
+    }
 
     public Course Course => Bending ? Bend : Lane;
 
