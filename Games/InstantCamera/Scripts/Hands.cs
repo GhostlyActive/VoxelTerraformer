@@ -41,7 +41,7 @@ internal sealed class Hands : IDisposable
     private float _walkPhase;
 
     private Photograph? _fading;
-    private float _fadingRoll;
+    private Quaternion _fadingHeld;
     private float _fade;
 
     /// <summary>The camera is at the eye: the viewfinder is all the player sees</summary>
@@ -85,21 +85,23 @@ internal sealed class Hands : IDisposable
     /// The raised print was put down: it stays where it was held and dissolves into the world
     /// that now matches it. From here on it is this class's to release when it is gone.
     /// </summary>
-    public void Placed(Photograph print, float roll)
+    public void Placed(Photograph print, Quaternion held)
     {
         _fading?.Dispose();
         _fading = print;
-        _fadingRoll = roll;
+        _fadingHeld = held;
         _fade = 1f;
         _printUp = 0f;
     }
 
     /// <summary>
-    /// Draws camera and print for the eye at <paramref name="eye"/>. <paramref name="frameTanHalf"/> is
-    /// the viewfinder's opening, <paramref name="fovY"/> and <paramref name="aspect"/> those of
-    /// the view, so the viewfinder mask covers all of it.
+    /// Draws camera and print for the eye at <paramref name="eye"/>. <paramref name="held"/> is
+    /// how the raised print is turned against the view: rolled by the player, and straightened
+    /// to where it would be put down. <paramref name="frameTanHalf"/> is the viewfinder's
+    /// opening, <paramref name="fovY"/> and <paramref name="aspect"/> those of the view, so the
+    /// viewfinder mask covers all of it.
     /// </summary>
-    public void Draw(ViewModelPainter painter, CameraPose eye, Photograph? print, float roll,
+    public void Draw(ViewModelPainter painter, CameraPose eye, Photograph? print, Quaternion held,
         float frameTanHalf, float fovY, float aspect)
     {
         painter.Begin(eye);
@@ -129,13 +131,13 @@ internal sealed class Hands : IDisposable
             // would not fit the frame.
             float away = (1f - Ease(_arrive)) * 0.3f + Ease(_cameraUp) * 0.4f;
             Placement lowered = PrintLowered.Moved(bob * (1f - up) - Vector3.UnitY * away);
-            Placement placement = Placement.Lerp(lowered, Raised(roll), up);
+            Placement placement = Placement.Lerp(lowered, Raised(held), up);
 
             PrintModel.Draw(painter, placement, print, half, 1f);
         }
 
         if (_fading != null)
-            PrintModel.Draw(painter, Raised(_fadingRoll), _fading, _fading.TanHalf * RaisedDistance, Ease(_fade));
+            PrintModel.Draw(painter, Raised(_fadingHeld), _fading, _fading.TanHalf * RaisedDistance, Ease(_fade));
 
         painter.BeginOverlay();
 
@@ -152,9 +154,12 @@ internal sealed class Hands : IDisposable
         painter.End();
     }
 
-    /// <summary>The print in the middle of the view, turned by the roll</summary>
-    private static Placement Raised(float roll)
-        => new(new Vector3(0f, 0f, -RaisedDistance), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, roll));
+    /// <summary>
+    /// The print held up in front of the eye, turned about the eye: in the middle of the view
+    /// when it is held as the player looks, and off to where it will go when it was straightened
+    /// </summary>
+    private static Placement Raised(Quaternion held)
+        => new(Vector3.Transform(new Vector3(0f, 0f, -RaisedDistance), held), held);
 
     /// <summary>Dark all round the square frame, and white marks at its corners</summary>
     private static void DrawViewfinder(ViewModelPainter painter, float strength, float frameTanHalf, float fovY, float aspect)

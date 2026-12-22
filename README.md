@@ -46,7 +46,7 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
   </tr>
   <tr>
     <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
-    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. Cars drive through its streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The idea comes from the game <i>Viewfinder</i>.</td>
+    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. A photo held almost straight is put down straight, block on block, so a street can be carried on without a step. Cars drive through the streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The idea comes from the game <i>Viewfinder</i>.</td>
   </tr>
 </table>
 
@@ -136,6 +136,7 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Right mouse button              | Raise the photo, or lower it again                           |
 | Left mouse button, photo raised | Put the photo down                                           |
 | `Q` and `E`                     | Turn the raised photo                                        |
+| `F`                             | Snapping on or off: put photos down straight, or as held     |
 | Mouse wheel                     | How deep the photo reaches into the world, up to a kilometre |
 | `T`                             | Go to another random place in the city                       |
 

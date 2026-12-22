@@ -1022,6 +1022,78 @@ public class PhotographedCarTests
         Assert.True(streets.Left.Count == cut, string.Join("; ", streets.Left.Skip(cut).Select(left => $"a {left.Car.Kind} at {left.Car.Body.Position} left traffic: {left.Why}")));
     }
 
+    /// <summary>How many spots along a stretch of lane are not road: a gap in it, a step up, or a ramp</summary>
+    private static int Unevenness(Streets streets, Vector3 from, Vector3 heading, float length)
+    {
+        var space = new CarSpace(streets.World, new CityGenerator().Materials, _ => Vector3.Zero);
+        space.Refresh(streets.Standing.Where(body => streets.Cars.CarOf(body) == null).ToList());
+        space.Focus(from + heading * (length * 0.5f), length, null);
+
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+        int uneven = 0;
+
+        for (float along = 0f; along <= length; along += 0.1f)
+        foreach (float aside in new[] { -0.75f, 0f, 0.75f })
+        {
+            Vector3 spot = from + heading * along + right * aside;
+            bool road = space.IsSolid(new Vector3(spot.X, Roads.Level - 0.05f, spot.Z), out _);
+            bool clear = !space.IsSolid(new Vector3(spot.X, Roads.Level + 0.05f, spot.Z), out _);
+            if (!road || !clear) uneven++;
+        }
+
+        return uneven;
+    }
+
+    /// <summary>
+    /// What snapping is for. A stretch of street is photographed and held up seventeen metres
+    /// further on to carry the street on, by a hand that is a little off in every way: three
+    /// degrees round, four degrees down, two degrees rolled, a hand's breadth too high and to
+    /// the side. Put down as held, the street comes down as a ramp. Straightened, it lies block
+    /// on block: not a spot along the lane that is not level road, and the traffic drives on.
+    /// </summary>
+    [Fact]
+    public void AStreetHeldALittleOffStillCarriesOnStraight()
+    {
+        int Carry(bool straightened)
+        {
+            (Streets streets, Car car, Vector3 heading) = OpenRoad();
+            using Streets closing = streets;
+
+            Vector3 at = car.Body.Position;
+            var right = new Vector3(-heading.Z, 0f, heading.X);
+            var eye = new Vector3(at.X, Roads.Level + 1.62f, at.Z) + heading * 20f;
+
+            CameraPose taken = CameraPose.FromLook(eye, heading - Vector3.UnitY * 0.1f, Vector3.UnitY);
+            Photo photo = Take(streets, taken, near: 0.3f, depth: 30f);
+
+            (float sin, float cos) = MathF.SinCos(3f * MathF.PI / 180f);
+            var turned = new Vector3(heading.X * cos - heading.Z * sin, -0.17f, heading.X * sin + heading.Z * cos);
+            CameraPose held = CameraPose.FromLook(eye + heading * 17.4f + right * 0.3f + Vector3.UnitY * 0.2f, turned, Vector3.UnitY, roll: 0.035f);
+
+            CameraPose put = held;
+            if (straightened)
+            {
+                put = PrintSnap.Apply(taken, held, out Snap snap);
+                Assert.Equal(Snap.Square, snap);
+            }
+
+            Place(streets, photo, put);
+            int uneven = Unevenness(streets, eye + heading * 17f, heading, 30f);
+
+            if (straightened)
+            {
+                streets.Run(10f);
+                streets.NobodyLeftTraffic();
+                Assert.NotNull(car.Route);
+            }
+
+            return uneven;
+        }
+
+        Assert.True(Carry(straightened: false) > 100, "put down as held the street lies level too: this test tests nothing");
+        Assert.Equal(0, Carry(straightened: true));
+    }
+
     /// <summary>
     /// A car put down two metres before the line of a crossing, rolling. It becomes traffic
     /// there, and like all traffic it is in the crossing only once it has been let in; here the

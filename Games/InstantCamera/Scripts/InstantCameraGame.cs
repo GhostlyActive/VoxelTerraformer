@@ -71,6 +71,15 @@ public sealed class InstantCameraGame : Game
     private bool _shootWhenUp;
     private bool _printRaised;
     private float _roll;
+
+    /// <summary>A print held nearly straight goes down straight; off, it goes down exactly as held</summary>
+    private bool _snapping = true;
+
+    /// <summary>How the raised print is straightened right now, for the note under it</summary>
+    private Snap _snap;
+
+    /// <summary>How the raised print is drawn turned against the view; it follows where it will go, quickly but without a jump</summary>
+    private Quaternion _heldShown = Quaternion.Identity;
     private float _depth = 40f;
     private Vector3 _lastPosition;
 
@@ -85,6 +94,7 @@ public sealed class InstantCameraGame : Game
         "Hold LMB: raise the camera to the eye and aim | let go: take the photograph",
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
         "Wheel, or two fingers on a trackpad: how deep the photograph reaches, from 4 m to 1 km",
+        "F: put prints down straight when they are held nearly straight, or exactly as held",
         "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
@@ -193,6 +203,12 @@ public sealed class InstantCameraGame : Game
         if (Raylib.IsKeyPressed(KeyboardKey.G)) ToggleGodmode();
         if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
 
+        if (Raylib.IsKeyPressed(KeyboardKey.F))
+        {
+            _snapping = !_snapping;
+            Context.ShowStatus(_snapping ? "Snapping on: a print held nearly straight goes down straight" : "Snapping off: a print goes down exactly as it is held");
+        }
+
         bool leftPressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
         bool leftDown = Raylib.IsMouseButtonDown(MouseButton.Left);
         bool rightPressed = Raylib.IsMouseButtonPressed(MouseButton.Right);
@@ -251,6 +267,11 @@ public sealed class InstantCameraGame : Game
         _cars.Gravity = _settings.Gravity;
         _cars.Update(dt, position, view.Position, Vector3.Normalize(view.Target - view.Position));
 
+        // The print turns to where it would go down, and a little of the way each frame: it clicks into line without a jolt
+        CameraPose held = Held(out _snap);
+        Quaternion againstView = Quaternion.Normalize(Quaternion.Conjugate(CameraPose.FromCamera(_scene.Camera).Rotation) * held.Rotation);
+        _heldShown = _printRaised ? Quaternion.Slerp(_heldShown, againstView, 1f - MathF.Exp(-28f * dt)) : againstView;
+
         // After the scene's step, so the photograph and the print go with this frame's camera
         if (place) PlacePhoto();
         if (_aiming && _shootWhenUp && _hands.CameraUp) TakePhoto();
@@ -266,8 +287,20 @@ public sealed class InstantCameraGame : Game
     {
         _scene.Draw();
 
-        _hands.Draw(_painter, CameraPose.FromCamera(_scene.Camera), _photo, _roll, TanHalf(),
+        _hands.Draw(_painter, CameraPose.FromCamera(_scene.Camera), _photo, _heldShown, TanHalf(),
             _scene.Camera.FovY, Context.ScreenWidth / (float)Context.ScreenHeight);
+    }
+
+    /// <summary>
+    /// The pose the raised print would be put down in: as the player holds it, turned by the
+    /// roll, and straightened if it is nearly straight and snapping is on
+    /// </summary>
+    private CameraPose Held(out Snap snap)
+    {
+        CameraPose held = CameraPose.FromCamera(_scene.Camera, _roll);
+
+        snap = Snap.Free;
+        return _snapping && _photo != null ? PrintSnap.Apply(_photo.Pose, held, out snap) : held;
     }
 
     private void TakePhoto()
@@ -283,8 +316,8 @@ public sealed class InstantCameraGame : Game
 
     private void PlacePhoto()
     {
-        _cars.Placed(_photo!.Place(CameraPose.FromCamera(_scene.Camera, _roll)));
-        _hands.Placed(_photo, _roll);
+        _cars.Placed(_photo!.Place(Held(out _)));
+        _hands.Placed(_photo, _heldShown);
         _photo = null;
         _printRaised = false;
         _roll = 0f;
@@ -389,7 +422,7 @@ public sealed class InstantCameraGame : Game
     public override void DrawHud()
     {
         Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, Color.Black);
-        Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
+        Hud.Text("F snapping | T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
 
         if (Context.DebugOverlay)
         {
@@ -406,6 +439,19 @@ public sealed class InstantCameraGame : Game
         else if (!_printRaised)
         {
             Hud.Crosshair(Context.ScreenWidth, Context.ScreenHeight);
+        }
+        else if (_hands.PrintUp)
+        {
+            // How the print will go down, said under it
+            string note = _snap switch
+            {
+                Snap.Square => "straight: block on block",
+                Snap.Level => "level",
+                _ => _snapping ? "as held" : "as held (F: snapping is off)",
+            };
+
+            float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
+            Hud.Centered(note, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
         }
 
         ModeTransition? wave = _scene.Transition;
