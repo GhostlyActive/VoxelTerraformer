@@ -83,6 +83,7 @@ public sealed class InstantCameraGame : Game
     private Driving _driving = null!;
     private FerrisWheel _wheel = null!;
     private NightLights _night = null!;
+    private Sky _sky = null!;
     private float? _sunTarget;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
@@ -206,6 +207,7 @@ public sealed class InstantCameraGame : Game
         _cars.BrokeOff += OnBrokeOff;
         _driving = new Driving(_scene, _cars);
         _wheel = new FerrisWheel(_host, _city.Landmark<Pier>().Hub, _city.Materials);
+        _sky = new Sky(_host, _city.Materials, _city.Landmark<Pier>().Hub, measuring ? new Random(InstantCameraBenchmark.Seed) : Random.Shared);
         _night = new NightLights(_scene.World, _city.Materials.Lamp, _city.Landmarks.Select(landmark => landmark.Floodlight).OfType<PointLight>().ToList());
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
@@ -377,6 +379,8 @@ public sealed class InstantCameraGame : Game
         }
 
         TurnTheSun(dt);
+
+        _sky.Update(dt);
 
         // The big wheel takes whoever stands in a gondola round with it, before the scene moves them on the floor they stand on
         Vector3 carried = _wheel.Update(dt, _scene.Player.Position);
