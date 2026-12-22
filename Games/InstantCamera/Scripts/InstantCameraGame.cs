@@ -605,7 +605,7 @@ public sealed class InstantCameraGame : Game
 
     internal void TakePhoto()
     {
-        Photograph shot = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed, OwnCar);
+        Photograph shot = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, Photographed, OwnCar);
         if (_cutting) CutOut(shot);
 
         if (_prints.Count >= PocketSize && InHand is { } old)
@@ -624,6 +624,13 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Play("shutter", 0.7f, 1f);
     }
 
+    /// <summary>A photograph copied a body: whoever moves bodies of their own hears of it, so that the copy can move on when it is put down</summary>
+    private void Photographed(VoxelBody source, VoxelBody copy)
+    {
+        _cars.Photographed(source, copy);
+        _sky.Photographed(source, copy);
+    }
+
     /// <summary>
     /// The photograph just taken has what it shows, and the world no longer does. Whatever the
     /// camera did to the world before is final from here on.
@@ -632,6 +639,7 @@ public sealed class InstantCameraGame : Game
     {
         Photograph.Hole hole = shot.CutOut(_host, OwnCar);
         _cars.CutOut(hole);
+        _sky.CutOut(hole);
 
         if (_down != null)
         {
@@ -657,7 +665,9 @@ public sealed class InstantCameraGame : Game
         _prints.RemoveAt(_inHand);
         _inHand = Math.Min(_inHand, _prints.Count - 1);
 
-        Put(print, pose, _scene.Player.Position);
+        IReadOnlyList<(string Name, Flight Flight)> flyers = Put(print, pose, _scene.Player.Position);
+        if (flyers.Count > 0) Context.ShowStatus(WhatFliesOn(flyers));
+
         _stayedNear = true;
         _hands.Placed(print, _heldShown);
         _printRaised = false;
@@ -672,13 +682,29 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Play("place", 0.6f, 1f);
     }
 
-    /// <summary>Puts a print down in a pose and holds on to what that did, so that it can be moved or taken back</summary>
-    private void Put(Photograph print, CameraPose pose, Vector3 stoodAt)
+    /// <summary>
+    /// Puts a print down in a pose and holds on to what that did, so that it can be moved or
+    /// taken back. Says of every flyer in it whether it flies on from there.
+    /// </summary>
+    private IReadOnlyList<(string Name, Flight Flight)> Put(Photograph print, CameraPose pose, Vector3 stoodAt)
     {
         Photograph.Placement placement = print.Place(_host, pose, OwnCar);
         _cars.Placed(placement);
+        IReadOnlyList<(string Name, Flight Flight)> flyers = _sky.Placed(placement);
 
         _down = new PutDown(print, placement, pose, stoodAt);
+        return flyers;
+    }
+
+    /// <summary>The line for a print with flyers in it: which of them fly on, or why none does</summary>
+    internal static string WhatFliesOn(IReadOnlyList<(string Name, Flight Flight)> flyers)
+    {
+        string The(Flight flight) => "the " + string.Join(" and the ", flyers.Where(flyer => flyer.Flight == flight).Select(flyer => flyer.Name).Distinct());
+
+        if (flyers.Any(flyer => flyer.Flight == Flight.FliesOn)) return $"Flying on from here: {The(Flight.FliesOn)}";
+        if (flyers.Any(flyer => flyer.Flight == Flight.NoRoom)) return $"No room here for {The(Flight.NoRoom)} to fly: it waits until its way is free";
+
+        return $"Too little of {The(Flight.TooLittle)} in the picture to fly: it stays where you put it";
     }
 
     /// <summary>Takes the print that was put down last out of the world again, and with it everything it did there</summary>
@@ -688,6 +714,7 @@ public sealed class InstantCameraGame : Game
 
         down.Print.TakeBack(down.Placement);
         _cars.TakenBack(down.Placement);
+        _sky.TakenBack(down.Placement);
         _down = null;
 
         return down;
@@ -734,6 +761,7 @@ public sealed class InstantCameraGame : Game
 
         cut.Hole.Fill();
         _cars.FilledIn(cut.Hole);
+        _sky.FilledIn(cut.Hole);
 
         Unbury(cut.StoodAt);
         Context.Audio.Play("place", 0.5f, 1.6f);
