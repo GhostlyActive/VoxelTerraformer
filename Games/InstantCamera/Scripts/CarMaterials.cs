@@ -70,6 +70,21 @@ internal sealed class CarMaterials
         return 1f;
     }
 
+    /// <summary>
+    /// How far a knock reaches into a voxel of this, relative to sheet metal; never more than
+    /// glass, which goes at a touch. The tyres, the floor and above all the engine block take
+    /// a good deal more than the bodywork around them, so a car is dented long before it is stopped.
+    /// </summary>
+    public float Brittleness(int block)
+    {
+        if (block == Glass) return 1.7f;
+        if (block == Headlight || block == Taillight) return 1.3f;
+        if (block == Tire || block == Rim) return 0.8f;
+        if (block == Chassis) return 0.7f;
+        if (block == Engine) return 0.55f;
+        return 1f;
+    }
+
     private static byte Block(string name, byte red, byte green, byte blue)
         => BlockRegistry.Register(name, new Color(red, green, blue, (byte)255));
 }

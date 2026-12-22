@@ -369,6 +369,16 @@ internal sealed class Streets : IBodyHost, IDisposable
 
     public IReadOnlyList<VoxelBody> Bodies => Standing;
 
+    /// <summary>Where the player is; as a rule on the sidewalk downtown, and elsewhere once they have travelled</summary>
+    public Vector3 Where { get; private set; } = Player;
+
+    /// <summary>The player is somewhere else from the next frame on, and the world is there for them</summary>
+    public void TravelTo(Vector3 there)
+    {
+        World.EnsureAround(there, 9);
+        Where = there;
+    }
+
     /// <summary>
     /// The city's usual traffic; with <paramref name="quiet"/> a car every three hundred metres
     /// of lane, or one every <paramref name="lanePerCar"/> metres: few enough to have a street each
@@ -392,7 +402,7 @@ internal sealed class Streets : IBodyHost, IDisposable
     {
         for (int frame = 0; frame < seconds / FrameSeconds; frame++)
         {
-            Cars.Update(FrameSeconds, Player, Player + Vector3.UnitY * 1.6f, -Vector3.UnitZ);
+            Cars.Update(FrameSeconds, Where, Where + Vector3.UnitY * 1.6f, -Vector3.UnitZ);
             eachFrame?.Invoke();
         }
     }
@@ -491,30 +501,120 @@ public class TrafficTests
     private static bool OnTheRoad(Vector3 at)
         => CityGrid.PavementAt((int)MathF.Floor(at.X), (int)MathF.Floor(at.Z)) is not (Pavement.None or Pavement.Sidewalk);
 
+    /// <summary>
+    /// The streets fill within a second of arriving, and no frame of it stalls: the frame of
+    /// the arrival takes the nearest cars, and each frame after it a few more, further and
+    /// further out. All of them at once was an eighth of a second in which nothing moved.
+    /// </summary>
     [Fact]
-    public void TheStreetsAroundThePlayerFillAtOnce()
+    public void TheStreetsAroundThePlayerFillFromTheNearestOutwardsWithinASecond()
     {
         using var streets = new Streets();
-        streets.Run(Streets.FrameSeconds);
 
+        var seen = new HashSet<Car>();
+        var appearedAt = new List<(int Frame, float Distance)>();
+        int most = 0;
+
+        for (int frame = 0; frame < 60; frame++)
+        {
+            streets.Run(Streets.FrameSeconds);
+
+            int appeared = 0;
+            foreach (Car car in streets.Cars.All)
+            {
+                if (!seen.Add(car)) continue;
+                appeared++;
+
+                Vector3 at = car.Body.Position;
+                Vector3 heading = Streets.Heading(car);
+                appearedAt.Add((frame, Vector3.Distance(at, Streets.Player)));
+
+                Assert.True(Vector3.Distance(at, Streets.Player) < 285f);
+                Assert.True(Vector3.Distance(at, Streets.Player) > 20f);
+                Assert.True(OnTheRoad(at));
+
+                // In the middle of a lane, pointing along it, standing on the road
+                Assert.True(Roads.TryFind(new Vector2(at.X, at.Z), new Vector2(heading.X, heading.Z), out _, out _, out float aside, out float askew));
+                Assert.InRange(aside, -0.01f, 0.01f);
+                Assert.InRange(askew, -0.01f, 0.01f);
+                Assert.InRange(CarLab.WheelsAt(car.Body) - Roads.Level, -0.001f, 0.001f);
+            }
+
+            if (frame == 0) Assert.InRange(appeared, Cars.AppearOnArrival / 2, Cars.AppearOnArrival);
+            else most = Math.Max(most, appeared);
+        }
+
+        Assert.InRange(most, 1, Cars.AppearWhileFilling);
         Assert.True(streets.Cars.InTraffic > 60, $"only {streets.Cars.InTraffic} cars");
         Assert.Equal(streets.Cars.InTraffic, streets.Cars.All.Count);
 
-        foreach (Car car in streets.Cars.All)
+        // The nearest first: what the arrival itself put down is nearer than what came last
+        int last = appearedAt.Max(car => car.Frame);
+        float atArrival = appearedAt.Where(car => car.Frame == 0).Average(car => car.Distance);
+        float atTheEnd = appearedAt.Where(car => car.Frame > last - 8).Average(car => car.Distance);
+
+        float furthestAtArrival = appearedAt.Where(car => car.Frame == 0).Max(car => car.Distance);
+
+        Assert.True(furthestAtArrival < 175f, $"a car of the arrival appeared {furthestAtArrival} m away");
+        Assert.True(atArrival + 40f < atTheEnd, $"the first cars were {atArrival} m away on average, the last {atTheEnd} m");
+    }
+
+    /// <summary>
+    /// Once the streets have filled, the arrival is over: from then on a car only appears where
+    /// the player cannot see it happen, far off or behind them, and never close by.
+    /// </summary>
+    [Fact]
+    public void OnceTheStreetsAreFullCarsOnlyAppearOutOfSight()
+    {
+        using var streets = new Streets();
+        streets.Run(2f);
+
+        var seen = new HashSet<Car>(streets.Cars.All);
+        Vector3 eye = Streets.Player + Vector3.UnitY * 1.6f;
+        int appeared = 0;
+
+        streets.Run(40f, () =>
         {
-            Vector3 at = car.Body.Position;
-            Vector3 heading = Streets.Heading(car);
+            foreach (Car car in streets.Cars.All)
+            {
+                if (!seen.Add(car)) continue;
+                appeared++;
 
-            Assert.True(Vector3.Distance(at, Streets.Player) < 285f);
-            Assert.True(Vector3.Distance(at, Streets.Player) > 20f);
-            Assert.True(OnTheRoad(at));
+                Vector3 to = car.Body.Position - eye;
+                float distance = to.Length();
+                bool inView = Vector3.Dot(to / distance, -Vector3.UnitZ) > 0.55f;
 
-            // In the middle of a lane, pointing along it, standing on the road
-            Assert.True(Roads.TryFind(new Vector2(at.X, at.Z), new Vector2(heading.X, heading.Z), out _, out _, out float aside, out float askew));
-            Assert.InRange(aside, -0.01f, 0.01f);
-            Assert.InRange(askew, -0.01f, 0.01f);
-            Assert.InRange(CarLab.WheelsAt(car.Body) - Roads.Level, -0.001f, 0.001f);
-        }
+                Assert.True(distance > 40f, $"a car appeared {distance} m from the player");
+                Assert.False(inView && distance < 160f, $"a car appeared in plain sight, {distance} m away");
+            }
+        });
+
+        Assert.True(appeared > 5, $"only {appeared} cars appeared in forty seconds");
+    }
+
+    /// <summary>
+    /// Travelling from one busy place to another: the cars of the place left behind are let go
+    /// at once, and the streets of the new place get theirs. Counted in, the old ones stood in
+    /// for them, and the player arrived in streets that were empty wherever they looked.
+    /// </summary>
+    [Fact]
+    public void ArrivingFromABusyPlaceTheStreetsFillJustTheSame()
+    {
+        using var streets = new Streets();
+        streets.Run(1f);
+        Assert.True(streets.Cars.InTraffic > 60);
+
+        Vector3 there = Streets.Player + new Vector3(0f, 0f, 4 * CityGrid.PitchZ);
+        streets.TravelTo(there);
+        streets.Run(Streets.FrameSeconds);
+
+        Assert.InRange(streets.Cars.All.Count, Cars.AppearOnArrival / 2, Cars.AppearOnArrival);
+        Assert.All(streets.Cars.All, car => Assert.True(Vector3.Distance(car.Body.Position, there) < 175f));
+        Assert.Equal(streets.Cars.All.Count, streets.Standing.Count);
+
+        streets.Run(1f);
+        Assert.True(streets.Cars.InTraffic > 60, $"only {streets.Cars.InTraffic} cars");
+        Assert.All(streets.Cars.All, car => Assert.True(Vector3.Distance(car.Body.Position, there) < 285f));
     }
 
     /// <summary>
@@ -1440,6 +1540,7 @@ public class PhotographedCarTests
 
         Car one = Stand(streets, first.Copies[car.Body], at, heading, heading);
         Car other = Stand(streets, second.Copies[car.Body], at + heading * (2f * car.HalfLength + 2f), -heading, heading);
+        int whole = one.Anatomy!.Voxels;
 
         Vector3 oneAt = one.Body.Position;
         Vector3 otherAt = other.Body.Position;
@@ -1448,6 +1549,12 @@ public class PhotographedCarTests
             () => Vector3.Distance(one.Body.Position, oneAt) > 12f && Vector3.Distance(other.Body.Position, otherAt) > 12f, atMost: 45f);
 
         Assert.True(apart, $"after 45 s one is {Vector3.Distance(one.Body.Position, oneAt)} m and the other {Vector3.Distance(other.Body.Position, otherAt)} m from where it stood");
+
+        // And by driving, not by pushing: a driver whose car does not move with the engine pulling
+        // backs out. Left to push, the two ground along each other until one came loose, at the cost of its paint.
+        Assert.True(streets.Crashes.Count == 0, string.Join("; ", streets.Crashes.Select(crash => $"a knock of {crash.Knock} m/s at {crash.At}")));
+        Assert.Equal(whole, one.Anatomy!.Voxels);
+        Assert.Equal(whole, other.Anatomy!.Voxels);
     }
 
     [Fact]
@@ -1469,6 +1576,476 @@ public class PhotographedCarTests
         streets.Run(3f);
         Assert.DoesNotContain(car, streets.Cars.All);
         streets.NobodyLeftTraffic();
+    }
+
+    // --- Cutting out ---
+
+    /// <summary>Takes a photograph that cuts out what it shows, the way the game does</summary>
+    private static (Photo Photo, Photograph.Hole Hole) CutOut(Streets streets, CameraPose from, float near, float depth)
+    {
+        Photo photo = Take(streets, from, near, depth);
+
+        Photograph.Hole hole = Photograph.Hole.Carve(streets, FrustumVolume.FromPose(from, TanHalf, TanHalf, near, depth), PreciseReach);
+        streets.Cars.CutOut(hole);
+
+        return (photo, hole);
+    }
+
+    /// <summary>Puts back what a photograph cut out, the way the game does</summary>
+    private static void PutBack(Streets streets, Photograph.Hole hole)
+    {
+        hole.Fill();
+        streets.Cars.FilledIn(hole);
+    }
+
+    private static bool IsRoad(Streets streets, Vector3 at)
+        => streets.World.GetBlock((int)MathF.Floor(at.X), (int)MathF.Floor(at.Y), (int)MathF.Floor(at.Z)) != BlockRegistry.Air;
+
+    /// <summary>
+    /// A street with a car on it, cut out: the road is gone from the world and so is the car,
+    /// and the picture has both. Put down where it was taken, the street is whole again, and
+    /// the car on it drives on as if nothing had happened.
+    /// </summary>
+    [Fact]
+    public void WhatAPhotographCutsOutIsGoneFromTheWorldAndInThePicture()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        var underTheCar = new Vector3(body.Position.X, Roads.Level - 0.5f, body.Position.Z);
+        Assert.True(IsRoad(streets, underTheCar));
+
+        CameraPose from = Behind(car, 12f);
+        (Photo photo, Photograph.Hole hole) = CutOut(streets, from, near: 0.3f, depth: 22f);
+
+        Assert.False(IsRoad(streets, underTheCar));
+        Assert.True(photo.Pieces[0].IsSolidAt(underTheCar));
+        Assert.True(hole.KeptBytes > 0);
+
+        Assert.Contains(body, hole.Cut);
+        Assert.True(body.IsEmpty);
+        Assert.DoesNotContain(body, streets.Standing);
+        Assert.Null(streets.Cars.CarOf(body));
+        Assert.DoesNotContain(car, streets.Cars.All);
+
+        Place(streets, photo, from);
+
+        Car copy = streets.Cars.CarOf(photo.Copies[body])!;
+        Assert.True(copy.Whole);
+        Assert.Equal(car.Kind, copy.Kind);
+        Assert.True(streets.RunUntil(() => copy.Route != null, atMost: 8f), $"not back in traffic after 8 s, at {copy.Body.Position}");
+
+        Vector3 start = copy.Body.Position;
+        streets.Run(4f);
+        Assert.True(Vector3.Dot(copy.Body.Position - start, heading) > 15f);
+        streets.NobodyLeftTraffic();
+    }
+
+    /// <summary>
+    /// What was cut out is put back: not one block of the world differs from before, and the
+    /// car that went with it stands where it stood, whole, at the speed it had, and is back in
+    /// traffic within seconds. The picture stays as it is.
+    /// </summary>
+    [Fact]
+    public void WhatWasCutOutCanBePutBack()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        WorldSnapshot world = WorldSnapshot.Of(streets.World);
+        BodySnapshot whole = BodySnapshot.Of(body);
+        float speed = car.Velocity.Length();
+
+        (Photo photo, Photograph.Hole hole) = CutOut(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        List<BodySnapshot> pieces = photo.Pieces.Select(BodySnapshot.Of).ToList();
+        Assert.True(world.Differing(streets.World) > 0);
+
+        streets.Run(1f);
+        PutBack(streets, hole);
+
+        Assert.Equal(0, world.Differing(streets.World));
+        Assert.Contains(body, streets.Standing);
+        whole.AssertSame(body);
+        Assert.Equal(whole.Position, body.Position);
+
+        Car again = streets.Cars.CarOf(body)!;
+        Assert.True(again.Whole);
+        Assert.Equal(car.Kind, again.Kind);
+        Assert.Single(streets.Cars.All, one => one.Body == body);
+        Assert.True(MathF.Abs(again.Velocity.Length() - speed) < 0.01f, $"it had {speed} m/s and has {again.Velocity.Length()}");
+
+        // The picture is untouched, and nothing of it is in the world
+        for (int i = 0; i < photo.Pieces.Count; i++)
+        {
+            pieces[i].AssertSame(photo.Pieces[i]);
+            Assert.DoesNotContain(photo.Pieces[i], streets.Standing);
+        }
+
+        Assert.True(streets.RunUntil(() => again.Route != null, atMost: 8f), $"not back in traffic after 8 s, at {body.Position}");
+
+        Vector3 start = body.Position;
+        streets.Run(4f);
+        Assert.True(Vector3.Dot(body.Position - start, heading) > 15f);
+
+        // It was put back, and cannot be put back a second time
+        Assert.Throws<InvalidOperationException>(hole.Fill);
+    }
+
+    /// <summary>
+    /// A frame through the middle of a car, from in front of it. The photograph takes the
+    /// engine and the front wheels along, and what is left on the street has neither: it rolls
+    /// on and comes to a stop. Put down, the front half drives off under its own power.
+    /// </summary>
+    [Fact]
+    public void ACarCutInTwoIsHalfOnTheStreetAndHalfInThePicture()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        Vector3 at = body.Position;
+
+        CameraPose over = CameraPose.FromLook(new Vector3(at.X, Roads.Level + 1f, at.Z) + heading * 12f, -heading, Vector3.UnitY);
+        (Photo photo, _) = CutOut(streets, over, near: 0.3f, depth: 12f);
+
+        Assert.Contains(car, streets.Cars.All);
+        Assert.False(car.Whole);
+        Assert.NotNull(car.Physics);
+        Assert.False(car.Physics!.Anatomy.HasEngine);
+        Assert.False(car.Physics.Anatomy.Drives);
+
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+        Place(streets, photo, Moved(over, right * 40f), only: photo.Copies[body]);
+
+        Car front = streets.Cars.CarOf(photo.Copies[body])!;
+        Assert.False(front.Whole);
+        Assert.True(front.Physics!.Anatomy.HasEngine);
+        Assert.Equal(2, front.Physics.Anatomy.WholeWheels);
+        Assert.True(front.Physics.Anatomy.Drives);
+    }
+
+    /// <summary>
+    /// The street ahead of a car is cut out, a bridge carried off. The car does not drive on as
+    /// if the road were still there: it stops at the edge, or goes over it and falls. Put back,
+    /// the street carries traffic again.
+    /// </summary>
+    [Fact]
+    public void NobodyDrivesOnOverAStreetThatWasCutOut()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Vector3 at = car.Body.Position;
+        var eye = new Vector3(at.X, Roads.Level + 1f, at.Z);
+
+        // From fourteen metres ahead of the car and on along the street: the frame reaches the road a few metres further on
+        (_, Photograph.Hole hole) = CutOut(streets, CameraPose.FromLook(eye + heading * 14f, heading, Vector3.UnitY), near: 0.3f, depth: 25f);
+
+        var inTheHole = new Vector3(at.X, Roads.Level - 0.5f, at.Z);
+        Assert.True(IsRoad(streets, inTheHole + heading * 12f));
+        Assert.False(IsRoad(streets, inTheHole + heading * 22f));
+        Assert.Contains(car, streets.Cars.All);
+
+        streets.Run(10f, () =>
+        {
+            float along = Vector3.Dot(car.Body.Position - at, heading);
+            bool overTheHole = along > 20f && along < 34f;
+
+            Assert.False(overTheHole && CarLab.WheelsAt(car.Body) > Roads.Level - 0.2f, $"a {car.Kind} is {along} m on, over the hole, as if the road were there");
+        });
+
+        PutBack(streets, hole);
+        Assert.True(IsRoad(streets, inTheHole + heading * 22f));
+
+        if (car.Route == null) return;
+
+        // It had stopped at the edge: with the street back it drives on over where the hole was
+        Assert.True(streets.RunUntil(() => Vector3.Dot(car.Body.Position - at, heading) > 40f || car.Route == null, atMost: 20f),
+            $"still {Vector3.Dot(car.Body.Position - at, heading)} m on after 20 s");
+        Assert.NotNull(car.Route);
+    }
+
+    // --- At the wheel ---
+
+    /// <summary>
+    /// The player drives a car, and a print put down cuts the front off it. They are still at
+    /// its wheel, in what is left; and when the print is taken back the car is whole and still
+    /// theirs to drive, not the city's.
+    /// </summary>
+    [Fact]
+    public void TheCarThePlayerDrivesIsStillTheirsWhenAPhotographThatCutItIsTakenBack()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        Vector3 at = body.Position;
+        streets.Cars.TakeTheWheel(car);
+
+        CameraPose over = CameraPose.FromLook(new Vector3(at.X, Roads.Level + 1f, at.Z) + heading * 12f, -heading, Vector3.UnitY);
+        Photograph.Placement placement = Place(streets, Nothing(over, 12f), over);
+
+        Assert.False(car.Whole);
+        Assert.Same(car, streets.Cars.Driven);
+
+        streets.Run(1f);
+        TakeBack(streets, placement);
+
+        Car again = streets.Cars.CarOf(body)!;
+        Assert.NotSame(car, again);
+        Assert.Same(again, streets.Cars.Driven);
+        Assert.True(again.Whole);
+        Assert.True(again.Taken);
+
+        streets.Cars.Controls = new CarControls(1f, 0f, false);
+        streets.Run(4f);
+
+        Assert.Null(again.Route);
+        Assert.True(Vector3.Dot(body.Position - at, heading) > 20f);
+        Assert.True(again.Velocity.Length() > 12f);
+    }
+
+    /// <summary>
+    /// At the wheel the player's own car is not in their pictures: the camera is held out of
+    /// it. A frame that takes the street from under the car and everything around it leaves
+    /// the car itself as it is, in the picture and in the world, with the player at its wheel.
+    /// </summary>
+    [Fact]
+    public void TheCarThePlayerSitsInIsLeftOutOfTheirOwnPictures()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        CameraPose behind = Behind(car, 12f);
+        FrustumVolume frame = FrustumVolume.FromPose(behind, TanHalf, TanHalf, 0.3f, 22f);
+        Assert.NotNull(body.CopyInside(frame, PreciseReach));
+
+        streets.Cars.TakeTheWheel(car);
+        BodySnapshot whole = BodySnapshot.Of(body);
+        var underTheCar = new Vector3(body.Position.X, Roads.Level - 0.5f, body.Position.Z);
+
+        Photograph.Hole hole = Photograph.Hole.Carve(streets, frame, PreciseReach, spared: body);
+        streets.Cars.CutOut(hole);
+
+        Assert.False(IsRoad(streets, underTheCar));
+        Assert.DoesNotContain(body, hole.Cut);
+        whole.AssertSame(body);
+        Assert.Contains(body, streets.Standing);
+        Assert.Same(car, streets.Cars.Driven);
+        Assert.Null(car.Anatomy);
+
+        // And a print put down through it takes nothing off it either
+        PutBack(streets, hole);
+        Photograph.Placement placement = Photograph.Placement.Put(streets, new List<VoxelBody>(), behind, behind, TanHalf, 0.3f, 22f, PreciseReach, spared: body);
+        streets.Cars.Placed(placement);
+
+        Assert.DoesNotContain(body, placement.Cut);
+        whole.AssertSame(body);
+        Assert.Same(car, streets.Cars.Driven);
+    }
+
+    /// <summary>
+    /// A photograph cuts the player's car out from under them: nobody is at a wheel any more.
+    /// Put back, the car is theirs still, and stands with the handbrake on instead of driving
+    /// off with a driver of the city's.
+    /// </summary>
+    [Fact]
+    public void ACarCutOutFromUnderThePlayerIsParkedWhenItIsPutBack()
+    {
+        (Streets streets, Car car, _) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        CameraPose behind = Behind(car, 12f);
+        streets.Cars.TakeTheWheel(car);
+
+        (_, Photograph.Hole hole) = CutOut(streets, behind, near: 0.3f, depth: 22f);
+        Assert.Null(streets.Cars.Driven);
+        Assert.Null(streets.Cars.CarOf(body));
+
+        PutBack(streets, hole);
+
+        Car again = streets.Cars.CarOf(body)!;
+        Assert.Null(streets.Cars.Driven);
+        Assert.True(again.Taken);
+
+        Vector3 at = body.Position;
+        streets.Run(10f);
+
+        Assert.Null(again.Route);
+        Assert.True(again.Physics!.Asleep);
+        Assert.True(Vector3.Distance(at, body.Position) < 8f, $"it went {Vector3.Distance(at, body.Position)} m on with nobody in it");
+    }
+
+    // --- Dents ---
+
+    /// <summary>A photographed car stood somewhere by hand and left there by the player: nobody drives it, the handbrake is on</summary>
+    private static Car Parked(Streets streets, VoxelBody copy, Vector3 at, Vector3 heading)
+    {
+        Car car = Stand(streets, copy, at, heading, heading);
+        streets.Cars.TakeTheWheel(car);
+        streets.Cars.LeaveTheWheel();
+        return car;
+    }
+
+    private static int Solid(VoxelBody body, Func<int, bool> alongTheCar)
+    {
+        int solid = 0;
+
+        for (int y = 0; y < body.Size; y++)
+        for (int z = 0; z < body.Size; z++)
+        for (int x = 0; x < body.Size; x++)
+            if (alongTheCar(x) && body.Get(x, y, z) != BlockRegistry.Air)
+                solid++;
+
+        return solid;
+    }
+
+    /// <summary>
+    /// The player drives into the back of a car that stands in the lane. Both are dented, each
+    /// where the other met it: the one in front at its tail, the one behind at its nose.
+    /// </summary>
+    [Fact]
+    public void WhatACarRunsIntoIsDentedToo()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo photo = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        Car parked = Parked(streets, photo.Copies[car.Body], car.Body.Position + heading * 45f, heading);
+        streets.Run(0.5f);
+
+        int noseBefore = Solid(car.Body, x => x >= 20);
+        int restBefore = Solid(car.Body, x => x < 20);
+        int tailBefore = Solid(parked.Body, x => x < 12);
+        int frontBefore = Solid(parked.Body, x => x >= 12);
+
+        int debris = 0;
+        streets.Cars.BrokeOff += (_, _, _) => debris++;
+
+        streets.Cars.TakeTheWheel(car);
+        streets.Cars.Controls = new CarControls(1f, 0f, false);
+
+        float fastest = 0f;
+        streets.Run(4f, () => fastest = MathF.Max(fastest, car.Velocity.Length()));
+
+        Assert.True(fastest > 15f, $"it only got to {fastest} m/s");
+        Assert.NotEmpty(streets.Crashes);
+
+        Assert.True(Solid(car.Body, x => x >= 20) < noseBefore - 5, "the car that ran into the other kept its nose");
+        Assert.Equal(restBefore, Solid(car.Body, x => x < 20));
+
+        Assert.True(Solid(parked.Body, x => x < 12) < tailBefore - 5, "the car that was run into kept its tail");
+        Assert.Equal(frontBefore, Solid(parked.Body, x => x >= 12));
+
+        Assert.True(debris > 5);
+        Assert.Contains(parked, streets.Cars.All);
+        Assert.True(parked.Taken);
+        Assert.NotNull(parked.Anatomy);
+        Assert.Same(parked.Anatomy, parked.Physics!.Anatomy);
+    }
+
+    /// <summary>
+    /// A car stands across the lane, and the player drives into its side at the pace of the
+    /// traffic, right where its rear wheel is. Its side is dented; the wheel, flush with that
+    /// side and the first thing to be met, is still a wheel.
+    /// </summary>
+    [Fact]
+    public void ACarRunIntoAtItsWheelKeepsTheWheel()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo photo = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+
+        // Across the lane, with its rear axle on the line the player's car drives along
+        Car parked = Stand(streets, photo.Copies[car.Body], car.Body.Position + heading * 22f + right * 1.4f, right, heading);
+        streets.Cars.TakeTheWheel(parked);
+        streets.Cars.LeaveTheWheel();
+        streets.Run(0.3f);
+
+        int Wheels() => Solid(parked.Body, _ => true) - Bodywork();
+        int Bodywork()
+        {
+            int solid = 0;
+            for (int y = 0; y < parked.Body.Size; y++)
+            for (int z = 0; z < parked.Body.Size; z++)
+            for (int x = 0; x < parked.Body.Size; x++)
+            {
+                int block = parked.Body.Get(x, y, z);
+                if (block != BlockRegistry.Air && !CarLab.Materials.IsWheel(block)) solid++;
+            }
+
+            return solid;
+        }
+
+        int wheels = Wheels();
+        int bodywork = Bodywork();
+
+        streets.Cars.TakeTheWheel(car);
+        streets.Cars.Controls = new CarControls(1f, 0f, false);
+        streets.Run(2.5f);
+
+        Assert.NotEmpty(streets.Crashes);
+        Assert.True(Bodywork() < bodywork - 5, $"the car that was run into lost {bodywork - Bodywork()} voxels of its side");
+        Assert.Equal(wheels, Wheels());
+        Assert.Equal(4, parked.Physics!.Anatomy.WholeWheels);
+    }
+
+    /// <summary>
+    /// A car comes down on its wheels. From a jump off a ramp they take it and nothing breaks;
+    /// from the height of a house they are gone, and what is left stands on its floor.
+    /// </summary>
+    [Theory]
+    [InlineData(2.5f, false)]
+    [InlineData(25f, true)]
+    public void WheelsTakeALandingButNotAFallFromAHouse(float metres, bool breaks)
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        Photo photo = Take(streets, Behind(car, 12f), near: 0.3f, depth: 22f);
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+        Car dropped = Parked(streets, photo.Copies[car.Body], car.Body.Position + heading * 30f + Vector3.UnitY * metres, heading);
+        int whole = dropped.Body.CountSolid();
+
+        int Bodywork()
+        {
+            int solid = 0;
+            for (int y = 0; y < dropped.Body.Size; y++)
+            for (int z = 0; z < dropped.Body.Size; z++)
+            for (int x = 0; x < dropped.Body.Size; x++)
+            {
+                int block = dropped.Body.Get(x, y, z);
+                if (block != BlockRegistry.Air && !CarLab.Materials.IsWheel(block)) solid++;
+            }
+
+            return solid;
+        }
+
+        int bodywork = Bodywork();
+        streets.Run(5f);
+
+        Assert.Contains(dropped, streets.Cars.All);
+        Assert.True(dropped.Physics!.Up.Y > 0.9f, "it did not land on its wheels");
+
+        if (breaks)
+        {
+            Assert.True(dropped.Physics.Anatomy.WholeWheels < 4, $"all four wheels took a fall of {metres} m");
+            Assert.True(dropped.Body.CountSolid() < whole);
+
+            // It came down on its wheels, and they are what it lost: nothing else of it met the ground that hard
+            Assert.Equal(bodywork, Bodywork());
+        }
+        else
+        {
+            Assert.Equal(whole, dropped.Body.CountSolid());
+            Assert.Equal(4, dropped.Physics.Anatomy.WholeWheels);
+        }
     }
 
     // --- Taking a photograph back ---

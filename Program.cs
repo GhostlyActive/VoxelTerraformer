@@ -27,8 +27,9 @@ public static class Program
             // "--smoke 600" runs longer, which is how the frame timings at a fully loaded view get measured.
             SmokeFrames = SmokeFrames(args),
 
-            // Benchmark: Free Walk drives the camera through a fixed script and prints frame
-            // statistics per phase; the game quits on its own (the frame cap is a safety net)
+            // Benchmark: the game drives the camera through a fixed script and prints frame
+            // statistics per phase; Free Walk and Instant Camera have one. The game quits on its
+            // own (the frame cap is a safety net).
             Benchmark = HasFlag(args, "--bench"),
         };
 

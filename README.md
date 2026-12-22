@@ -46,7 +46,7 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
   </tr>
   <tr>
     <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
-    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. A photo held almost straight is put down straight, block on block and on the ground that is there, so a street can be carried on without a step. A photo you have put down can still be moved block by block or taken back, and five photos fit in your pocket. Cars drive through the streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The idea comes from the game <i>Viewfinder</i>.</td>
+    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. A photo held almost straight is put down straight, block on block and on the ground that is there, so a street can be carried on without a step. A photo you have put down can still be moved block by block or taken back, and five photos fit in your pocket. Cars drive through the streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The camera can also cut out instead of copy: then the photo takes what it shows with it, and a hole is left where it was. You can get into any car and drive it yourself, and a photo you put down in front of it is a ramp a moment later. A crash dents the car where it hit, and a hard one can cost it a wheel or the engine. The idea comes from the game <i>Viewfinder</i>.</td>
   </tr>
 </table>
 
@@ -137,10 +137,15 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Left mouse button, photo raised | Put the photo down                                                                               |
 | `Q` and `E`                     | Turn the raised photo                                                                            |
 | `F`                             | Snapping on or off: put photos down straight and on the ground, or as held                       |
+| `X`                             | Cut out or copy: the photo takes what it shows with it and leaves a hole, or leaves it there     |
 | Arrow keys                      | Move the photo you just put down by one block; with `Shift`, up and down move it away and closer |
-| `R`                             | Take the photo you just put down back into your hand                                             |
+| `R`                             | Take the photo you just put down back into your hand, or put back what the last photo cut out    |
 | `1` to `5`, or `Tab`            | Choose which photo from your pocket is in your hand                                              |
 | Mouse wheel                     | How deep the photo reaches into the world, up to a kilometre                                     |
+| `E`                             | Get into the car next to you, or out of the one you are driving                                  |
+| `W` `A` `S` `D`, in a car       | Drive: throttle, brake and then reverse, and steer                                               |
+| `Space`, in a car               | Handbrake                                                                                        |
+| `C`, in a car                   | Look from behind the car, or from its roof                                                       |
 | `T`                             | Go to another random place in the city                                                           |
 
 The letters are those of an American keyboard. On a German one, `Y` and `Z` are swapped.

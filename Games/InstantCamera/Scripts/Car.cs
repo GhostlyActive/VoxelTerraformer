@@ -13,10 +13,13 @@ internal sealed class Car
     public required VoxelBody Body { get; init; }
     public required CarKind Kind { get; init; }
 
-    /// <summary>Nothing was ever cut off it: only a whole car goes back into traffic</summary>
+    /// <summary>
+    /// No photograph ever cut anything off it: only such a car goes back into traffic. A crash
+    /// may have dented it all the same.
+    /// </summary>
     public bool Whole { get; set; }
 
-    /// <summary>What it physically is; null while it is whole, when its kind says it all</summary>
+    /// <summary>What it physically is; null while it is as it was built, when its kind says it all</summary>
     public CarAnatomy? Anatomy { get; set; }
 
     public Route? Route { get; set; }
@@ -33,6 +36,12 @@ internal sealed class Car
 
     /// <summary>Put down with a photograph. Such a car is the player's and stays, whatever becomes of it.</summary>
     public bool Placed { get; init; }
+
+    /// <summary>
+    /// The player has driven it, and it is theirs from then on: no driver of the city's gets
+    /// into it again, it stands where they leave it with the handbrake on, and nobody tows it away
+    /// </summary>
+    public bool Taken { get; set; }
 
     /// <summary>Seconds it has not moved from the spot, in traffic or out of it</summary>
     public float Stood { get; set; }

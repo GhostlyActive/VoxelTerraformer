@@ -93,8 +93,11 @@ internal sealed partial class Photograph : IDisposable
     /// Photographs what the camera sees through a square frame, up to <paramref name="depth"/>
     /// metres or as far as <see cref="Reach"/> allows. <paramref name="copied"/> hears of every
     /// body the photograph took a copy of, with the body and its copy.
+    /// <paramref name="spared"/> is not in the picture: the car the photographer sits in,
+    /// which the camera is held out of.
     /// </summary>
-    public static Photograph Take(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float depth, Action<VoxelBody, VoxelBody>? copied = null)
+    public static Photograph Take(VoxelTerrainScene scene, Camera3D camera, float tanHalf, float depth,
+        Action<VoxelBody, VoxelBody>? copied = null, VoxelBody? spared = null)
     {
         depth = Reach(scene, camera, tanHalf, depth);
 
@@ -108,6 +111,7 @@ internal sealed partial class Photograph : IDisposable
         // photograph is as sharp as the first
         foreach (VoxelBody body in scene.Bodies)
         {
+            if (body == spared) continue;
             if (body.CopyInside(volume, PreciseReach) is not { } copy) continue;
 
             pieces.Add(copy);
@@ -149,13 +153,22 @@ internal sealed partial class Photograph : IDisposable
     };
 
     /// <summary>
-    /// Puts the photograph down as seen from <paramref name="target"/>: whatever stood inside the
-    /// frame there is cut away, and the pieces take its place exactly as they were seen.
+    /// Cuts what the photograph shows out of the world: from then on the photograph is the
+    /// only place it is. For the moment the photograph was taken, while the world is still
+    /// what the pieces were copied from, and with the same body spared, if one was.
     /// </summary>
-    public Placement Place(IBodyHost host, CameraPose target)
+    public Hole CutOut(IBodyHost host, VoxelBody? spared = null)
+        => Hole.Carve(host, FrustumVolume.FromPose(Pose, TanHalf, TanHalf, Near, Depth), PreciseReach, spared);
+
+    /// <summary>
+    /// Puts the photograph down as seen from <paramref name="target"/>: whatever stood inside the
+    /// frame there is cut away, except <paramref name="spared"/>, and the pieces take its place
+    /// exactly as they were seen.
+    /// </summary>
+    public Placement Place(IBodyHost host, CameraPose target, VoxelBody? spared = null)
     {
         _placed = true;
-        return Placement.Put(host, _pieces, Pose, target, TanHalf, Near, Depth, PreciseReach);
+        return Placement.Put(host, _pieces, Pose, target, TanHalf, Near, Depth, PreciseReach, spared);
     }
 
     /// <summary>

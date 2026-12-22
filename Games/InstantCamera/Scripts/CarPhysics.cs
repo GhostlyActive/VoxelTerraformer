@@ -21,6 +21,20 @@ internal interface ISolidSpace
 }
 
 /// <summary>
+/// A knock a car took: the change of speed its hardest point caused and the change of speed
+/// all of them caused together, in metres per second; where on the car it landed, in the
+/// world; the way it pushed the car; and the body it was against, if it was one.
+/// </summary>
+internal readonly record struct Impact(float Knock, float Blow, Vector3 At, Vector3 Push, VoxelBody? Against);
+
+/// <summary>
+/// One point of a car that landed hard on something: where in the world, the way out of what
+/// it hit, the change of speed it caused in metres per second, what of the car it is, and the
+/// body it hit, if it was one
+/// </summary>
+internal readonly record struct Blow(Vector3 At, Vector3 Normal, float Knock, Touch Touch, VoxelBody? Against);
+
+/// <summary>
 /// A car as a rigid body: it falls, lands, tips over, slides and rolls by what its voxels are.
 /// Every touching point of its <see cref="CarAnatomy"/> that ends up inside something solid is
 /// pushed back out along the surface there and rubs on it: bodywork slides, the rest of a cut
@@ -155,8 +169,9 @@ internal sealed class CarPhysics
     /// <summary>Under water in the last step: the engine is dead and the car sinks</summary>
     public bool Submerged { get; private set; }
 
-    /// <summary>The hardest knock since the last call of <see cref="TakeImpact"/>, as the change of speed it caused in metres per second</summary>
-    private float _impact;
+    /// <summary>The hardest knock since the last call of <see cref="TakeImpact"/>, and the points it landed on</summary>
+    private Impact _impact;
+    private readonly List<Blow> _blows = new();
 
     /// <summary>Other bodies the car pushed against since the last <see cref="Advance"/></summary>
     public IReadOnlyCollection<VoxelBody> Touched => _touched;
@@ -193,10 +208,22 @@ internal sealed class CarPhysics
         _still = 0f;
     }
 
-    public float TakeImpact()
+    /// <summary>
+    /// The hardest knock since this was last asked; none is a knock of nothing. With
+    /// <paramref name="blows"/>, the points of the car it landed on are put there, one by one.
+    /// </summary>
+    public Impact TakeImpact(List<Blow>? blows = null)
     {
-        float impact = _impact;
-        _impact = 0f;
+        Impact impact = _impact;
+        _impact = default;
+
+        if (blows != null)
+        {
+            blows.Clear();
+            blows.AddRange(_blows);
+        }
+
+        _blows.Clear();
         return impact;
     }
 
@@ -638,12 +665,38 @@ internal sealed class CarPhysics
             }
         }
 
+        // What landed hard in this step, as one knock: where its weight was, and which way it pushed
+        float hardest = 0f;
+        float together = 0f;
+        Vector3 at = Vector3.Zero;
+        Vector3 pushed = Vector3.Zero;
+        VoxelBody? against = null;
+
         foreach (ref Contact contact in contacts)
         {
-            float knock = contact.Pressing / Anatomy.Mass;
-            if (contact.Bounce > 0f) _impact = MathF.Max(_impact, knock);
             if (contact.Other != null && contact.Pressing > 0f) _touched.Add(contact.Other);
+            if (contact.Bounce <= 0f || contact.Pressing <= 0f) continue;
+
+            float knock = contact.Pressing / Anatomy.Mass;
+            if (knock > hardest)
+            {
+                hardest = knock;
+                against = contact.Other;
+            }
+
+            together += knock;
+            at += contact.Arm * knock;
+            pushed += contact.Normal * knock;
         }
+
+        if (hardest <= _impact.Knock) return;
+
+        _impact = new Impact(hardest, together, Position + at / together, pushed.LengthSquared() > 1e-12f ? Vector3.Normalize(pushed) : Vector3.UnitY, against);
+
+        _blows.Clear();
+        foreach (ref Contact contact in contacts)
+            if (contact.Bounce > 0f && contact.Pressing > 0f)
+                _blows.Add(new Blow(Position + contact.Arm, contact.Normal, contact.Pressing / Anatomy.Mass, contact.Touch, contact.Other));
     }
 
     /// <summary>Friction of a point that does not roll: against the sliding, at most a share of how hard it presses</summary>

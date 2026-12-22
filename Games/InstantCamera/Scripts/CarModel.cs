@@ -70,6 +70,9 @@ internal static class CarModel
     /// <summary>Metres from the middle of a car of this kind to its front bumper</summary>
     public static float HalfLength(CarKind kind) => ShapeOf(kind).Length * 0.5f * VoxelSize;
 
+    /// <summary>Metres from the road to the roof of a car of this kind</summary>
+    public static float Height(CarKind kind) => ShapeOf(kind).Roof * VoxelSize;
+
     public static VoxelBody Build(CarKind kind, byte paint, CarMaterials materials)
     {
         Shape shape = ShapeOf(kind);

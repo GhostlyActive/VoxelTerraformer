@@ -15,6 +15,10 @@ namespace Games.InstantCamera;
 /// on from there: it drives if the photograph took its engine and wheels along, it rolls if
 /// there are only wheels, and it lies where it lands otherwise. A whole car that finds itself
 /// on a street steers into the lane and is traffic again.
+///
+/// The player can get into any of them and drive it. Such a car is theirs from then on and
+/// stays where they leave it. And whatever hits something hard is dented by it, the player's
+/// car and the city's alike.
 /// </summary>
 internal sealed partial class Cars
 {
@@ -28,6 +32,19 @@ internal sealed partial class Cars
     /// <summary>No car appears closer than this, and none closer than the second distance where the player is looking</summary>
     private const float NearestSpawn = 45f;
     private const float NearestSeenSpawn = 170f;
+
+    /// <summary>
+    /// Cars that appear in the frame the player arrives somewhere, in each frame after it while
+    /// the streets there fill, and in a frame of ordinary driving. Building and meshing a car
+    /// takes most of a millisecond: all hundred and fifty at once were an eighth of a second in
+    /// which nothing moved. The frame of the arrival is a cut anyway and takes the nearest ones.
+    /// </summary>
+    internal const int AppearOnArrival = 24;
+    internal const int AppearWhileFilling = 4;
+    private const int AppearDriving = 2;
+
+    /// <summary>Seconds after which streets that have not filled are left as full as they got</summary>
+    private const float FillAtMost = 3f;
 
     private const float Acceleration = 2.6f;
     private const float Braking = 3.5f;
@@ -88,11 +105,26 @@ internal sealed partial class Cars
     private readonly Dictionary<CarKind, CarAnatomy> _whole = new();
     private readonly ConditionalWeakTable<VoxelBody, Frozen> _frozen = new();
 
-    private readonly List<(Crossing From, Heading Heading)> _streets = new();
+    /// <summary>A street in reach: where it leads from, how far its middle is from the player, and the metres of lane it has</summary>
+    private readonly record struct Street(Crossing From, Heading Heading, float Distance, float Metres);
+
+    /// <summary>The streets in reach, and which of them are the nearest, in that order</summary>
+    private readonly List<Street> _streets = new();
+    private readonly List<int> _nearest = new();
     private Vector2 _surveyedAt = new(float.MaxValue);
     private float _surveyedWhen = float.MinValue;
     private int _wanted;
+    private float _laneMetresPerCar = float.MaxValue;
     private float _reach = TrafficRadius;
+
+    /// <summary>
+    /// The player has just arrived and the streets are still getting their cars, from the
+    /// nearest street outwards: for how long already, and how many of the nearest streets are
+    /// open to new cars by now
+    /// </summary>
+    private bool _filling;
+    private float _fillingFor;
+    private int _open;
 
     private float _time;
     private int _frame;
@@ -105,10 +137,14 @@ internal sealed partial class Cars
     private sealed record Frozen(Vector3 Velocity, CarKind Kind, bool Whole, int Voxels);
 
     /// <summary>A car as it was the moment a photograph cut into it, for when that photograph is taken back</summary>
-    private sealed record Uncut(VoxelBody Body, CarKind Kind, bool Whole, CarAnatomy? Anatomy, bool Placed,
+    private sealed record Uncut(VoxelBody Body, CarKind Kind, bool Whole, CarAnatomy? Anatomy, bool Placed, bool Taken,
         Vector3 Velocity, Vector3 Position, Quaternion Orientation, float Spin);
 
-    private Photograph.Placement? _lastPlacement;
+    /// <summary>
+    /// What cut into cars last, a print put down or a photograph that cut out what it shows,
+    /// and those cars as they were before: when it is undone, they are whole again
+    /// </summary>
+    private object? _lastCutter;
     private readonly List<Uncut> _uncut = new();
 
     /// <summary>Metres per second squared things fall with: the scene's own</summary>
@@ -126,6 +162,12 @@ internal sealed partial class Cars
     public IReadOnlyList<Car> All => _cars;
     public int InTraffic { get; private set; }
 
+    /// <summary>The car the player is at the wheel of, if any</summary>
+    public Car? Driven { get; private set; }
+
+    /// <summary>What the player does at that wheel; set it before each <see cref="Update"/></summary>
+    public CarControls Controls { get; set; }
+
     public Cars(IBodyHost host, CityMaterials city, CarMaterials materials, Random random)
     {
         _host = host;
@@ -139,6 +181,32 @@ internal sealed partial class Cars
 
     public Car? CarOf(VoxelBody body) => _byBody.GetValueOrDefault(body);
 
+    /// <summary>
+    /// The player gets into a car and drives it themself from here on. A car of the traffic
+    /// leaves its lane for that, at the speed it had; what its own driver was up to is forgotten.
+    /// </summary>
+    public void TakeTheWheel(Car car)
+    {
+        if (car.Route != null) Release(car, "the player took the wheel");
+
+        car.Taken = true;
+        car.GaveUp = false;
+        car.Holding = false;
+        car.Stuck = 0f;
+        car.Backing = 0f;
+        car.Physics!.Wake();
+
+        Driven = car;
+        Controls = CarControls.None;
+    }
+
+    /// <summary>The player gets out. The car stays where it is, theirs, with the handbrake on.</summary>
+    public void LeaveTheWheel()
+    {
+        Driven = null;
+        Controls = CarControls.None;
+    }
+
     private CarAnatomy AnatomyOf(Car car) => car.Anatomy ?? _whole[car.Kind];
 
     /// <summary>One frame of all cars. <paramref name="eye"/> and <paramref name="looking"/> are the camera's, so that no car appears in plain sight.</summary>
@@ -147,14 +215,14 @@ internal sealed partial class Cars
         _time += dt;
         _frame++;
 
-        // Arrived somewhere new, by travelling or by starting the game: the streets fill at once
+        // Arrived somewhere new, by travelling or by starting the game: the streets fill from scratch
         bool arrived = _lastPlayer is not { } last || Vector3.Distance(last, player) > 120f;
         _lastPlayer = _player = player;
         _eye = eye;
         _looking = looking;
 
         _space.Refresh(_host.Bodies);
-        Populate(arrived);
+        Populate(arrived, dt);
         _rightOfWay.Decide();
 
         int traffic = 0;
@@ -188,32 +256,7 @@ internal sealed partial class Cars
     /// </summary>
     public void Placed(Photograph.Placement placement)
     {
-        _lastPlacement = placement;
-        _uncut.Clear();
-
-        foreach (VoxelBody body in placement.Cut)
-        {
-            if (!_byBody.TryGetValue(body, out Car? car)) continue;
-
-            CarAnatomy? left = CarAnatomy.Of(body, _materials);
-
-            // The frame went through the car's grid but took nothing that counts
-            if (left != null && left.Voxels == AnatomyOf(car).Voxels) continue;
-
-            _uncut.Add(new Uncut(body, car.Kind, car.Whole, car.Anatomy, car.Placed, car.Velocity, body.Position, body.Orientation, body.Spin));
-
-            if (left == null)
-            {
-                Remove(car);
-                continue;
-            }
-
-            car.Whole = false;
-            car.Anatomy = left;
-
-            if (car.Route != null) Release(car, "a photograph cut into it");
-            else car.Physics!.Recut(body, left);
-        }
+        CutInto(placement.Cut, placement);
 
         foreach (VoxelBody piece in placement.Pieces)
         {
@@ -238,6 +281,51 @@ internal sealed partial class Cars
     }
 
     /// <summary>
+    /// A photograph cut out what it shows. A car it took whole is gone from the street: it is
+    /// in the picture now. Cars it cut into are what is left of them from here on, and
+    /// everything that had come to rest looks again at what it rests on.
+    /// </summary>
+    public void CutOut(Photograph.Hole hole)
+    {
+        CutInto(hole.Cut, hole);
+        LookAgain();
+    }
+
+    /// <summary>
+    /// Something cut into these bodies. Those of them that are cars go on as what is left of
+    /// them, or are gone if nothing is; how they were is kept for <see cref="MakeWhole"/>.
+    /// </summary>
+    private void CutInto(IReadOnlyList<VoxelBody> cut, object cutter)
+    {
+        _lastCutter = cutter;
+        _uncut.Clear();
+
+        foreach (VoxelBody body in cut)
+        {
+            if (!_byBody.TryGetValue(body, out Car? car)) continue;
+
+            CarAnatomy? left = CarAnatomy.Of(body, _materials);
+
+            // The frame went through the car's grid but took nothing that counts
+            if (left != null && left.Voxels == AnatomyOf(car).Voxels) continue;
+
+            _uncut.Add(new Uncut(body, car.Kind, car.Whole, car.Anatomy, car.Placed, car.Taken, car.Velocity, body.Position, body.Orientation, body.Spin));
+
+            if (left == null)
+            {
+                Remove(car);
+                continue;
+            }
+
+            car.Whole = false;
+            car.Anatomy = left;
+
+            if (car.Route != null) Release(car, "a photograph cut into it");
+            else car.Physics!.Recut(body, left);
+        }
+    }
+
+    /// <summary>
     /// A photograph was taken back. The cars it had put down are in the picture again. The cars
     /// it had cut into are whole, and they are where they were cut, moving as they moved: a
     /// whole one finds back into traffic from there. Call it once the photograph has given the
@@ -249,37 +337,66 @@ internal sealed partial class Cars
             if (_byBody.TryGetValue(piece, out Car? put))
                 Forget(put);
 
-        if (placement == _lastPlacement)
+        MakeWhole(placement);
+        LookAgain();
+    }
+
+    /// <summary>
+    /// The hole a photograph cut out was filled again: the cars it had cut into or taken are
+    /// back as they were, where they were, moving as they moved. Call it once the hole has
+    /// given the bodies back what it took.
+    /// </summary>
+    public void FilledIn(Photograph.Hole hole)
+    {
+        MakeWhole(hole);
+        LookAgain();
+    }
+
+    /// <summary>The cars that <paramref name="cutter"/> cut into are what they were before, if nothing else has cut into cars since</summary>
+    private void MakeWhole(object cutter)
+    {
+        if (cutter != _lastCutter) return;
+
+        int whole = 0;
+
+        foreach (Uncut was in _uncut)
         {
-            int whole = 0;
+            // What is left of it may have the player at the wheel, or have had since it was cut.
+            // It goes back to where it was cut all the same: what was cut away is back there
+            // too, and where the rest has got to since may be in the middle of it.
+            bool driven = false;
+            bool taken = was.Taken;
 
-            foreach (Uncut was in _uncut)
+            if (_byBody.TryGetValue(was.Body, out Car? left))
             {
-                if (_byBody.TryGetValue(was.Body, out Car? left)) Forget(left);
-                if (was.Whole) whole++;
-
-                (was.Body.Position, was.Body.Orientation, was.Body.Spin) = (was.Position, was.Orientation, was.Spin);
-
-                var car = new Car
-                {
-                    Body = was.Body,
-                    Kind = was.Kind,
-                    Whole = was.Whole,
-                    Anatomy = was.Anatomy,
-                    Placed = was.Placed,
-                };
-
-                car.Physics = new CarPhysics(was.Body, AnatomyOf(car), was.Velocity) { Powered = true };
-                _cars.Add(car);
-                _byBody[was.Body] = car;
+                driven = left == Driven;
+                taken |= left.Taken;
+                Forget(left);
             }
 
-            _uncut.Clear();
-            _lastPlacement = null;
-            MakeRoomFor(whole);
+            if (was.Whole) whole++;
+
+            (was.Body.Position, was.Body.Orientation, was.Body.Spin) = (was.Position, was.Orientation, was.Spin);
+
+            var car = new Car
+            {
+                Body = was.Body,
+                Kind = was.Kind,
+                Whole = was.Whole,
+                Anatomy = was.Anatomy,
+                Placed = was.Placed,
+                Taken = taken,
+            };
+
+            car.Physics = new CarPhysics(was.Body, AnatomyOf(car), was.Velocity) { Powered = true };
+            _cars.Add(car);
+            _byBody[was.Body] = car;
+            if (driven) Driven = car;
         }
 
-        LookAgain();
+        _uncut.Clear();
+        _lastCutter = null;
+        MakeRoomFor(whole);
     }
 
     /// <summary>
@@ -322,27 +439,75 @@ internal sealed partial class Cars
 
     // --- Traffic ---
 
-    private void Populate(bool arrived)
+    private void Populate(bool arrived, float dt)
     {
         var at = new Vector2(_player.X, _player.Z);
         if (arrived || _time - _surveyedWhen > 1f || Vector2.Distance(at, _surveyedAt) > 40f) Survey(at);
 
-        // On arriving, all at once; after that a car or two a frame, as the world loads further
-        // out and cars drive off: building and meshing one takes about a millisecond
-        int tries = arrived ? 40 * MostCars : 6;
-        int appearing = arrived ? MostCars : 2;
+        if (arrived)
+        {
+            LetGoOfTheTrafficLeftBehind();
+            _filling = true;
+            _fillingFor = 0f;
+            _open = 0;
+        }
+
         int traffic = 0;
         foreach (Car car in _cars)
             if (car.Route != null)
                 traffic++;
 
+        // On arriving the streets fill within half a second, the nearest first, so that what
+        // pops up late is far away and small. After that a car or two a frame, out of sight, as
+        // the world loads further out and cars drive off.
+        _fillingFor += dt;
+        if (traffic >= _wanted || _fillingFor > FillAtMost) _filling = false;
+
+        int appearing = arrived ? AppearOnArrival : _filling ? AppearWhileFilling : AppearDriving;
+        int tries = _filling ? 40 * appearing : 6;
+
+        // As many of the nearest streets as it takes for the cars that are due, and one more
+        // each frame at least: a street that has no room for its share must not hold up the rest
+        if (_filling) _open = Math.Min(_streets.Count, Math.Max(_open + 1, StreetsThatTake(traffic + appearing)));
+        int among = _filling ? _open : _streets.Count;
+
         while (traffic < _wanted && appearing > 0 && tries-- > 0)
         {
-            if (!TrySpawn(arrived)) continue;
+            if (!TrySpawn(_filling, among)) continue;
 
             traffic++;
             appearing--;
         }
+    }
+
+    /// <summary>
+    /// The player is somewhere else all of a sudden. The traffic of where they were is out of
+    /// reach and is let go now, before the cars for the streets here are counted: left to the
+    /// end of the frame, it would stand in for them, and the streets here would stay empty.
+    /// </summary>
+    private void LetGoOfTheTrafficLeftBehind()
+    {
+        for (int i = _cars.Count - 1; i >= 0; i--)
+        {
+            Car car = _cars[i];
+            if (car.Route != null && Vector3.Distance(car.Body.Position, _player) > _reach + KeepBeyond) Remove(car);
+        }
+
+        _space.Refresh(_host.Bodies);
+    }
+
+    /// <summary>How many of the nearest streets it takes to hold that many cars</summary>
+    private int StreetsThatTake(int cars)
+    {
+        float metres = 0f;
+
+        for (int i = 0; i < _nearest.Count; i++)
+        {
+            metres += _streets[_nearest[i]].Metres;
+            if (metres >= cars * _laneMetresPerCar) return i + 1;
+        }
+
+        return _nearest.Count;
     }
 
     /// <summary>Which streets are in reach of the player, and how many cars that much lane takes</summary>
@@ -371,21 +536,36 @@ internal sealed partial class Cars
                 if (!Roads.IsOpen(crossing, heading)) continue;
 
                 Vector2 middle = (crossing.Centre + crossing.Towards(heading).Centre) * 0.5f;
-                if (Vector2.Distance(middle, around) > radius) continue;
+                float distance = Vector2.Distance(middle, around);
+                if (distance > radius) continue;
 
-                _streets.Add((crossing, heading));
-                metres += Vector2.Distance(crossing.Centre, crossing.Towards(heading).Centre) * Roads.LaneCount(crossing, heading);
+                float lane = Vector2.Distance(crossing.Centre, crossing.Towards(heading).Centre) * Roads.LaneCount(crossing, heading);
+                _streets.Add(new Street(crossing, heading, distance, lane));
+                metres += lane;
             }
         }
 
+        _nearest.Clear();
+        for (int i = 0; i < _streets.Count; i++) _nearest.Add(i);
+        _nearest.Sort((a, b) => _streets[a].Distance.CompareTo(_streets[b].Distance));
+
         _wanted = Math.Min(MostCars, (int)(metres / LaneMetresPerCar));
+
+        // Where there is more lane in reach than cars to go round, they are spread thinner, not kept near
+        _laneMetresPerCar = _wanted > 0 ? metres / _wanted : float.MaxValue;
     }
 
-    private bool TrySpawn(bool arrived)
+    /// <summary>
+    /// Tries a random spot on one of the nearest <paramref name="among"/> streets for a new car.
+    /// While the streets fill after an arrival, cars appear nearer and in plain sight too: the
+    /// whole view is new then anyway.
+    /// </summary>
+    private bool TrySpawn(bool filling, int among)
     {
-        if (_streets.Count == 0) return false;
+        if (among == 0) return false;
 
-        (Crossing from, Heading heading) = _streets[_random.Next(_streets.Count)];
+        Street street = among < _streets.Count ? _streets[_nearest[_random.Next(among)]] : _streets[_random.Next(among)];
+        (Crossing from, Heading heading) = (street.From, street.Heading);
         var leg = new Leg(from, heading, _random.Next(Roads.LaneCount(from, heading)));
         Course lane = Course.Line(Roads.Start(leg), Roads.End(leg));
 
@@ -394,10 +574,9 @@ internal sealed partial class Cars
 
         var place = new Vector3(at.X, Roads.Level, at.Y);
         float distance = Vector3.Distance(place, _player);
-        if (distance > _reach || distance < (arrived ? 25f : NearestSpawn)) return false;
+        if (distance > _reach || distance < (filling ? 25f : NearestSpawn)) return false;
 
-        // Never in plain sight, except on arriving, when the whole view is new anyway
-        if (!arrived && distance < NearestSeenSpawn && Vector3.Dot(Vector3.Normalize(place - _eye), _looking) > 0.5f) return false;
+        if (!filling && distance < NearestSeenSpawn && Vector3.Dot(Vector3.Normalize(place - _eye), _looking) > 0.5f) return false;
 
         // Room for the car itself, for whoever comes up behind it, and to get going
         _space.Focus(place, 40f, null);
@@ -751,8 +930,9 @@ internal sealed partial class Cars
                _space.IsSolid(new Vector3(point.X - span.X, height, point.Y - span.Y), out _);
     }
 
+    /// <summary>Is the player standing here, on foot? At the wheel of a car they are that car, which everybody sees anyway.</summary>
     private bool PlayerAt(Vector2 point)
-        => _player.Y > Roads.Level - 1f && _player.Y < Roads.Level + 2.2f &&
+        => Driven == null && _player.Y > Roads.Level - 1f && _player.Y < Roads.Level + 2.2f &&
            Vector2.DistanceSquared(point, new Vector2(_player.X, _player.Z)) < 1.3f * 1.3f;
 
     // --- Between traffic and physics ---
@@ -804,6 +984,7 @@ internal sealed partial class Cars
         _rightOfWay.Forget(car);
         _cars.Remove(car);
         _byBody.Remove(car.Body);
+        if (car == Driven) LeaveTheWheel();
     }
 
     // --- Cars on their own ---
@@ -822,19 +1003,32 @@ internal sealed partial class Cars
         }
 
         bool able = physics.Anatomy.Drives && !car.GaveUp;
-        physics.Powered = able;
 
-        if (able && look && Steer(car)) return;
-
-        if (!able)
+        // The player's own car has no driver of the city's: the player drives it, or it stands where they left it
+        if (car == Driven)
         {
-            physics.Steer = 0f;
-            car.Holding = false;
+            Controls.Apply(physics, dt);
         }
+        else if (car.Taken)
+        {
+            CarControls.Park(physics);
+        }
+        else
+        {
+            physics.Powered = able;
 
-        // The foot on the brake: down hard once the driver has given up or stands behind something, lightly when the car is well over its speed
-        bool tooFast = able && Vector3.Dot(physics.Velocity, physics.Forward) > physics.TargetSpeed + 2.5f;
-        physics.Brake = car.GaveUp || car.Holding ? 1f : tooFast ? 0.3f : 0f;
+            if (able && look && Steer(car)) return;
+
+            if (!able)
+            {
+                physics.Steer = 0f;
+                car.Holding = false;
+            }
+
+            // The foot on the brake: down hard once the driver has given up or stands behind something, lightly when the car is well over its speed
+            bool tooFast = able && Vector3.Dot(physics.Velocity, physics.Forward) > physics.TargetSpeed + 2.5f;
+            physics.Brake = car.GaveUp || car.Holding ? 1f : tooFast ? 0.3f : 0f;
+        }
 
         if (!physics.Asleep)
         {
@@ -851,9 +1045,13 @@ internal sealed partial class Cars
                 else other.Physics!.Wake();
             }
 
-            float impact = physics.TakeImpact();
-            if (impact > 2.5f) Crashed?.Invoke(physics.Position, impact);
+            Impact impact = physics.TakeImpact(_blows);
+            if (impact.Knock > 2.5f) Crashed?.Invoke(impact.At, impact.Knock);
+            if (!Dent(car, impact)) return;
         }
+
+        // Nobody gives up on the player's car for them, and nobody takes it away
+        if (car.Taken) return;
 
         // The engine pulls and the car gets nowhere: after a while the driver lets it be. Creeping
         // up behind somebody who is waiting is not that. Wheels in the air is: there is nothing to drive with.
@@ -912,6 +1110,15 @@ internal sealed partial class Cars
         }
 
         if (!onRoad || !Roads.TryFind(at, facing, out Leg leg, out float along, out float aside, out float askew))
+        {
+            SteerClear(car);
+            return false;
+        }
+
+        // The engine pulls and the car does not move, though the lane ahead looks free: it is
+        // caught on something beside it or under it. Nothing a lane helps with; the driver backs
+        // out by sight, and keeps at it until that is done.
+        if (car.Stuck > 1f || car.Backing > 0f)
         {
             SteerClear(car);
             return false;
@@ -977,7 +1184,7 @@ internal sealed partial class Cars
                 else moving++;
             }
 
-            return $"{InTraffic} in traffic (of {_wanted}), {moving} on their own, {resting} at rest";
+            return $"{InTraffic} in traffic (of {_wanted}), {moving} on their own, {resting} at rest{(Driven != null ? ", one driven" : "")}";
         }
     }
 }

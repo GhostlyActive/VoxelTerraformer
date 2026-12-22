@@ -21,6 +21,12 @@ namespace Games.InstantCamera;
 /// The print put down last is not final: it can be moved block by block, or taken back into
 /// the hand, and then the place is exactly what it was. A few prints fit in the pocket.
 ///
+/// The camera can also cut out instead of copying: then a photograph takes what it shows
+/// along, the street, the bridge, the car, and leaves a hole where it was.
+///
+/// And any car can be driven: the player gets in, and a print put down ahead of them is a
+/// ramp, a wall or a missing bridge a moment later.
+///
 /// The world is a city loosely after Los Angeles, with towers, palms, a beach and wooded hills
 /// under snowy mountains, and every game starts somewhere else in it. Cars drive its streets;
 /// they are voxel bodies too, so a photograph takes them along, whole or cut, and put down
@@ -67,8 +73,12 @@ public sealed class InstantCameraGame : Game
     private TerrainSettings _settings = null!;
     private IBodyHost _host = null!;
     private Cars _cars = null!;
+    private Driving _driving = null!;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
+
+    /// <summary>The measuring flights of a run started with --bench, which then drive the game instead of the player</summary>
+    private InstantCameraBenchmark? _benchmark;
 
     /// <summary>Prints the player carries at most; with the pocket full, a new photograph takes the place of the one in the hand</summary>
     private const int PocketSize = 5;
@@ -88,6 +98,19 @@ public sealed class InstantCameraGame : Game
 
     private PutDown? _down;
     private float _sincePut = float.MaxValue;
+
+    /// <summary>A photograph takes what it shows along and leaves a hole where it was; off, it leaves the world as it is</summary>
+    private bool _cutting;
+
+    /// <summary>
+    /// The hole the last photograph cut, and where the player stood: until something else is
+    /// done to the world it can be filled again. This and <see cref="_down"/> are never both
+    /// there: only the last thing the camera did to the world can be undone.
+    /// </summary>
+    private sealed record CutAway(Photograph.Hole Hole, Vector3 StoodAt);
+
+    private CutAway? _cut;
+    private float _sinceCut = float.MaxValue;
 
     /// <summary>
     /// The player has stayed near the print they put down, so the ground it lies in is still
@@ -127,8 +150,11 @@ public sealed class InstantCameraGame : Game
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
         "Wheel, or two fingers on a trackpad: how deep the photograph reaches, from 4 m to 1 km",
         "F: put prints down straight when they are held nearly straight, or exactly as held",
-        "Arrow keys: move the print just put down by a block, Shift with up and down: away and closer | R: take it back",
+        "X: photographs cut out what they show and take it along, or copy it and leave it there",
+        "Arrow keys: move the print just put down by a block, Shift with up and down: away and closer",
+        "R: take back the print just put down, or put back what the last photograph cut out",
         "1 to 5, or Tab: which of the prints in the pocket is in the hand",
+        "E next to a car: get in. WASD drive, Space is the handbrake, C looks from behind or from the roof, E gets out",
         "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
@@ -138,7 +164,10 @@ public sealed class InstantCameraGame : Game
     {
         _city = new CityGenerator();
         CarMaterials carMaterials = CarMaterials.Register();
-        CityStart start = _city.PickStart(Random.Shared);
+
+        // A measuring run starts where its first flight does, with the same cars every time
+        bool measuring = Context.Benchmark;
+        CityStart start = measuring ? InstantCameraBenchmark.FirstPlace : _city.PickStart(Random.Shared);
         _settings = CitySettings();
 
         _scene = new VoxelTerrainScene(Context, new VoxelTerrainOptions
@@ -162,8 +191,10 @@ public sealed class InstantCameraGame : Game
         });
 
         _host = new SceneHost(_scene);
-        _cars = new Cars(_host, _city.Materials, carMaterials, Random.Shared);
+        _cars = new Cars(_host, _city.Materials, carMaterials, measuring ? new Random(InstantCameraBenchmark.Seed) : Random.Shared);
         _cars.Crashed += OnCrash;
+        _cars.BrokeOff += OnBrokeOff;
+        _driving = new Driving(_scene, _cars);
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
         // jumping at every one. A whole block still takes a jump.
@@ -180,6 +211,8 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Define("shutter", new SfxShape(0.09f, 2400f, 700f, 0.85f, 28f));
         Context.Audio.Define("place", new SfxShape(0.5f, 180f, 760f, 0.35f, 3.5f));
         Context.Audio.Define("crash", new SfxShape(0.22f, 140f, 55f, 0.9f, 9f));
+
+        if (measuring) _benchmark = new InstantCameraBenchmark(this, _scene, Context);
     }
 
     /// <summary>The scene as the cars and the photographs need it: the world, and the bodies to put theirs among</summary>
@@ -192,7 +225,10 @@ public sealed class InstantCameraGame : Game
         public void WithdrawBody(VoxelBody body) => scene.WithdrawBody(body);
     }
 
-    /// <summary>A car hit something: dust where it happened, and a thud that is louder the harder and the nearer it was</summary>
+    /// <summary>
+    /// A car hit something: dust where it happened, a thud that is louder the harder and the
+    /// nearer it was, and close by, as at the wheel of that car, a jolt
+    /// </summary>
     private void OnCrash(Vector3 position, float knock)
     {
         _scene.Particles.SpawnSmoke(position, Vector3.UnitY * 1.5f, 6, 1.2f);
@@ -200,6 +236,19 @@ public sealed class InstantCameraGame : Game
         float distance = Vector3.Distance(position, _scene.Camera.Position);
         float volume = Math.Clamp(knock / 12f, 0.15f, 0.9f) * Math.Clamp(1f - distance / 120f, 0f, 1f);
         if (volume > 0.02f) Context.Audio.Play("crash", volume, 0.8f + Random.Shared.NextSingle() * 0.4f);
+
+        const float felt = 14f;
+        if (distance < felt) _scene.Shake(Math.Clamp(knock / 30f, 0.04f, 0.4f) * (1f - distance / felt));
+    }
+
+    /// <summary>A voxel broke off a car: it flies off as a piece of debris in its own colour, away from what the car hit</summary>
+    private void OnBrokeOff(Vector3 position, Vector3 away, byte block)
+    {
+        Random random = Random.Shared;
+        var scatter = new Vector3(random.NextSingle() - 0.5f, random.NextSingle() * 0.6f, random.NextSingle() - 0.5f);
+
+        _scene.Particles.SpawnDebris(position, away * (1.5f + random.NextSingle() * 3f) + scatter * 5f + Vector3.UnitY * 2f,
+            BlockRegistry.Get(block).BaseColor, CarModel.VoxelSize);
     }
 
     /// <summary>The city's dials: the saved ones, or its own defaults where nothing is saved yet</summary>
@@ -235,21 +284,43 @@ public sealed class InstantCameraGame : Game
             _greeting = null;
         }
 
-        if (Raylib.IsKeyPressed(KeyboardKey.V)) _scene.CycleMode();
-        if (Raylib.IsKeyPressed(KeyboardKey.G)) ToggleGodmode();
-        if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
+        // A measuring run drives the game itself, and whoever is at the machine is not listened to
+        _benchmark?.Update();
+        bool playing = _benchmark == null;
 
-        if (Raylib.IsKeyPressed(KeyboardKey.F))
+        if (playing)
         {
-            _snapping = !_snapping;
-            Context.ShowStatus(_snapping ? "Snapping on: a print held nearly straight goes down straight" : "Snapping off: a print goes down exactly as it is held");
+            if (Raylib.IsKeyPressed(KeyboardKey.V)) _scene.CycleMode();
+            if (Raylib.IsKeyPressed(KeyboardKey.G) && !_driving.AtTheWheel) ToggleGodmode();
+            if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
+
+            if (Raylib.IsKeyPressed(KeyboardKey.F))
+            {
+                _snapping = !_snapping;
+                Context.ShowStatus(_snapping ? "Snapping on: a print held nearly straight goes down straight" : "Snapping off: a print goes down exactly as it is held");
+            }
+
+            if (Raylib.IsKeyPressed(KeyboardKey.X))
+            {
+                _cutting = !_cutting;
+                Context.ShowStatus(_cutting ? "Cutting out: a photograph takes what it shows along" : "Copying: a photograph leaves the world as it is");
+            }
+
+            // With the print raised, E turns it
+            if (Raylib.IsKeyPressed(KeyboardKey.E) && !_printRaised) GetInOrOut();
+
+            if (Raylib.IsKeyPressed(KeyboardKey.C) && _driving.AtTheWheel)
+            {
+                _driving.SwitchView();
+                Context.ShowStatus(_driving.FromBehind ? "Looking from behind the car" : "Looking from the roof of the car");
+            }
+
+            PickPrint();
         }
 
-        PickPrint();
-
-        bool leftPressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
-        bool leftDown = Raylib.IsMouseButtonDown(MouseButton.Left);
-        bool rightPressed = Raylib.IsMouseButtonPressed(MouseButton.Right);
+        bool leftPressed = playing && Raylib.IsMouseButtonPressed(MouseButton.Left);
+        bool leftDown = playing && Raylib.IsMouseButtonDown(MouseButton.Left);
+        bool rightPressed = playing && Raylib.IsMouseButtonPressed(MouseButton.Right);
 
         // A click raises the print and the next lowers it: holding one button while clicking the
         // other does not work on a trackpad
@@ -283,7 +354,7 @@ public sealed class InstantCameraGame : Game
 
             if (_aiming && !leftDown) _shootWhenUp = true;
 
-            float wheel = Raylib.GetMouseWheelMove();
+            float wheel = playing ? Raylib.GetMouseWheelMove() : 0f;
             if (wheel != 0f)
             {
                 // Never past what can be photographed from here, or the wheel would turn on without any effect
@@ -292,13 +363,18 @@ public sealed class InstantCameraGame : Game
             }
         }
 
-        _scene.ShowDebugGeometry = Context.DebugOverlay;
+        // At the wheel the car carries the player: their eye is put where it belongs before the scene builds the view from it
+        if (!_driving.Update(dt, playing, framing: _aiming || _printRaised)) Context.ShowStatus("The car is gone from under you");
+
+        _scene.ShowDebugGeometry = Context.DebugOverlay && playing;
         _scene.Update(dt);
 
         Vector3 position = _scene.Player.Position;
         float walked = new Vector2(position.X - _lastPosition.X, position.Z - _lastPosition.Z).Length();
         _lastPosition = position;
-        _hands.Update(dt, _aiming, _printRaised, dt > 0f ? walked / dt : 0f, _scene.Player.IsGrounded && !_scene.Godmode);
+
+        bool onFoot = _scene.Player.IsGrounded && !_scene.Godmode && !_driving.AtTheWheel;
+        _hands.Update(dt, _aiming, _printRaised, onFoot && dt > 0f ? walked / dt : 0f, onFoot);
 
         // Before the photograph, so it takes the cars where this frame shows them
         Camera3D view = _scene.Camera;
@@ -316,15 +392,55 @@ public sealed class InstantCameraGame : Game
 
         // And after the cars' step, so a print that is moved or taken back finds them where this frame shows them
         _sincePut += dt;
+        _sinceCut += dt;
         if (_down != null) _stayedNear &= StillLoaded(_down.StoodAt, position);
-        AdjustPutDown();
+        if (playing) AdjustPutDown();
 
         // Every print in the pocket develops, not only the one in the hand
         foreach (Photograph print in _prints) print.Develop(dt);
     }
 
+    /// <summary>E: into the car the player looks at or stands next to, or out of the one they are driving</summary>
+    private void GetInOrOut()
+    {
+        if (_driving.AtTheWheel)
+        {
+            _driving.GetOut();
+            _lastPosition = _scene.Player.Position;
+            Context.ShowStatus("Out of the car: it stays where you left it");
+        }
+        else if (!_driving.GetIn())
+        {
+            Context.ShowStatus("No car within reach");
+        }
+        else
+        {
+            Context.ShowStatus(_driving.CarDrives
+                ? "At the wheel: WASD drive, Space is the handbrake, C changes the view, E gets out"
+                : "No engine, or no wheel that rolls: this one will not drive");
+        }
+    }
+
+    /// <summary>
+    /// The car the player sits in, which their own camera leaves alone: it is not in their
+    /// pictures, and neither a print they put down nor a photograph that cuts out takes anything off it
+    /// </summary>
+    private VoxelBody? OwnCar => _cars.Driven?.Body;
+
     /// <summary>The print in the hand, if the pocket holds any</summary>
-    private Photograph? InHand => _inHand >= 0 ? _prints[_inHand] : null;
+    internal Photograph? InHand => _inHand >= 0 ? _prints[_inHand] : null;
+
+    /// <summary>Metres the next photograph is to reach</summary>
+    internal float PhotoDepth
+    {
+        get => _depth;
+        set => _depth = Math.Clamp(value, MinDepth, MaxDepth);
+    }
+
+    /// <summary>Bytes held on to for undoing the last thing the camera did to the world</summary>
+    internal long KeptBytes => _down?.Placement.KeptBytes ?? _cut?.Hole.KeptBytes ?? 0;
+
+    internal string CarReport => _cars.Report;
 
     /// <summary>The number keys and Tab bring another print of the pocket to hand</summary>
     private void PickPrint()
@@ -400,7 +516,7 @@ public sealed class InstantCameraGame : Game
         _scene.Draw();
 
         _hands.Draw(_painter, CameraPose.FromCamera(_scene.Camera), InHand, _heldShown, TanHalf(),
-            _scene.Camera.FovY, Context.ScreenWidth / (float)Context.ScreenHeight);
+            _scene.Camera.FovY, Context.ScreenWidth / (float)Context.ScreenHeight, _cutting);
     }
 
     /// <summary>
@@ -423,9 +539,10 @@ public sealed class InstantCameraGame : Game
         return new CameraPose(straight.Position + Vector3.UnitY * settled, straight.Rotation);
     }
 
-    private void TakePhoto()
+    internal void TakePhoto()
     {
-        Photograph shot = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed);
+        Photograph shot = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed, OwnCar);
+        if (_cutting) CutOut(shot);
 
         if (_prints.Count >= PocketSize && InHand is { } old)
         {
@@ -443,11 +560,34 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Play("shutter", 0.7f, 1f);
     }
 
-    private void PlacePhoto()
+    /// <summary>
+    /// The photograph just taken has what it shows, and the world no longer does. Whatever the
+    /// camera did to the world before is final from here on.
+    /// </summary>
+    private void CutOut(Photograph shot)
+    {
+        Photograph.Hole hole = shot.CutOut(_host, OwnCar);
+        _cars.CutOut(hole);
+
+        if (_down != null)
+        {
+            _hands.Gone(_down.Print);
+            _down.Print.Dispose();
+            _down = null;
+        }
+
+        _cut = new CutAway(hole, _scene.Player.Position);
+        _sinceCut = 0f;
+    }
+
+    internal void PlacePhoto()
     {
         Photograph print = InHand!;
         CameraPose pose = HeldPose(out _, out _);
         PutDown? before = _down;
+
+        // The hole of a photograph that cut out what it shows stays from here on
+        _cut = null;
 
         // The print leaves the pocket, and the next one in it comes to hand
         _prints.RemoveAt(_inHand);
@@ -471,7 +611,7 @@ public sealed class InstantCameraGame : Game
     /// <summary>Puts a print down in a pose and holds on to what that did, so that it can be moved or taken back</summary>
     private void Put(Photograph print, CameraPose pose, Vector3 stoodAt)
     {
-        Photograph.Placement placement = print.Place(_host, pose);
+        Photograph.Placement placement = print.Place(_host, pose, OwnCar);
         _cars.Placed(placement);
 
         _down = new PutDown(print, placement, pose, stoodAt);
@@ -490,8 +630,14 @@ public sealed class InstantCameraGame : Game
     }
 
     /// <summary>The print that was put down last is in the hand again, and the place is what it was</summary>
-    private void TakeBack()
+    internal void TakeBack()
     {
+        if (_cut != null)
+        {
+            PutBack();
+            return;
+        }
+
         if (_down == null)
         {
             Context.ShowStatus("Nothing to take back");
@@ -510,6 +656,24 @@ public sealed class InstantCameraGame : Game
         Unbury(down.StoodAt);
         Context.Audio.Play("place", 0.5f, 1.6f);
         Context.ShowStatus("Taken back: the print is in your hand again");
+    }
+
+    /// <summary>
+    /// What the last photograph cut out is in the world again, block for block and car for
+    /// car. The photograph keeps its picture of it, as one that was copied does.
+    /// </summary>
+    private void PutBack()
+    {
+        CutAway cut = _cut!;
+        _cut = null;
+        _sinceCut = float.MaxValue;
+
+        cut.Hole.Fill();
+        _cars.FilledIn(cut.Hole);
+
+        Unbury(cut.StoodAt);
+        Context.Audio.Play("place", 0.5f, 1.6f);
+        Context.ShowStatus("Put back: what the photograph cut out is in the world again");
     }
 
     /// <summary>
@@ -533,7 +697,7 @@ public sealed class InstantCameraGame : Game
     /// </summary>
     private void Unbury(Vector3 stoodAt)
     {
-        if (_scene.Godmode) return;
+        if (_scene.Godmode || _driving.AtTheWheel) return;
 
         if (_scene.Player.IsBuried(_scene.World)) _scene.Player.Teleport(stoodAt);
         FreePlayer();
@@ -545,7 +709,7 @@ public sealed class InstantCameraGame : Game
     /// </summary>
     private void FreePlayer()
     {
-        if (_scene.Godmode) return;
+        if (_scene.Godmode || _driving.AtTheWheel) return;
 
         PlayerController player = _scene.Player;
         Vector3 start = player.Position;
@@ -556,13 +720,17 @@ public sealed class InstantCameraGame : Game
         if (_scene.BodiesOverlap(player.Bounds)) player.Teleport(start);
     }
 
+    /// <summary>Off to another random place in the city</summary>
+    private void Travel() => TravelTo(_city.PickStart(Random.Shared));
+
     /// <summary>
-    /// Off to another random place in the city. The ground there is built before the player
-    /// lands on it, which stalls a moment; the prints in the pocket come along.
+    /// Off to a place in the city. The ground there is built before the player lands on it,
+    /// which stalls a moment; the prints in the pocket come along.
     /// </summary>
-    private void Travel()
+    internal void TravelTo(CityStart start)
     {
-        CityStart start = _city.PickStart(Random.Shared);
+        // The car stays behind
+        if (_driving.AtTheWheel) _driving.GetOut();
 
         _scene.World.EnsureAround(start.Feet, 3);
         _scene.Player.Teleport(start.Feet);
@@ -635,30 +803,42 @@ public sealed class InstantCameraGame : Game
     public override void DrawHud()
     {
         Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, Color.Black);
-        Hud.Text("Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping", 10, 65, 20, Color.Black);
-        Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, Color.Black);
+        Hud.Text($"Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping | X {(_cutting ? "cutting out" : "copying")}", 10, 65, 20, Color.Black);
+        Hud.Text(_driving.AtTheWheel
+            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | V mode | K record | M tuning"
+            : "E get into a car | T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, Color.Black);
 
         if (Context.DebugOverlay)
         {
-            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {(_down?.Placement.KeptBytes ?? 0) / (1024f * 1024f):0.0} MB", 10, 115, 20, Color.DarkBlue);
+            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {KeptBytes / (1024f * 1024f):0.0} MB", 10, 115, 20, Color.DarkBlue);
             Hud.Text($"Cars {_cars.Report}", 10, 140, 20, Color.DarkBlue);
         }
 
+        if (_driving.AtTheWheel) DrawSpeed();
+
         DrawPocket();
 
-        // Right after a print was put down: what can still be done about it
+        // Right after a print was put down or something was cut out: what can still be done about it
         if (_down != null && _sincePut < PutHintSeconds && !_printRaised && !_hands.CameraUp)
             Hud.Centered(_stayedNear ? "Arrow keys move it by a block, Shift for away and closer | R takes it back" : "R takes it back", Context.ScreenWidth / 2, Context.ScreenHeight - 100, 16);
+        else if (_cut != null && _sinceCut < PutHintSeconds && !_printRaised && !_hands.CameraUp)
+            Hud.Centered("Cut out: the photograph has it now | R puts it back", Context.ScreenWidth / 2, Context.ScreenHeight - 100, 16);
 
         // Looking through the viewfinder, the frame is the aim; otherwise the crosshair is
         if (_hands.CameraUp)
         {
             float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
-            Hud.Centered($"depth {Photograph.Reach(_scene, _scene.Camera, TanHalf(), _depth):0} m", Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
+            string depth = $"depth {Photograph.Reach(_scene, _scene.Camera, TanHalf(), _depth):0} m";
+            Hud.Centered(_cutting ? depth + " | cuts out what it shows" : depth, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
         }
         else if (!_printRaised)
         {
-            Hud.Crosshair(Context.ScreenWidth, Context.ScreenHeight);
+            // At the wheel there is nothing to aim at, and from behind the dot would sit on the car
+            if (!_driving.AtTheWheel)
+            {
+                Hud.Crosshair(Context.ScreenWidth, Context.ScreenHeight);
+                if (_driving.InReach() != null) Hud.Centered("E: get in", Context.ScreenWidth / 2, Context.ScreenHeight / 2 + 26, 16);
+            }
         }
         else if (_hands.PrintUp)
         {
@@ -679,6 +859,15 @@ public sealed class InstantCameraGame : Game
         ModeTransition? wave = _scene.Transition;
         ModeIndicator.Draw(Context.ScreenWidth / 2, Context.ScreenHeight - 74, _scene.Mode, _scene.SinceModeSwitch,
             wave?.Progress01(_scene.FogEnd) ?? 1f, wave != null && wave.Remeshes, "V");
+    }
+
+    /// <summary>How fast the car goes, in the corner where nothing else is; in reverse it says so</summary>
+    private void DrawSpeed()
+    {
+        float speed = _driving.Speed;
+        string text = speed < -0.5f ? $"R {-speed * 3.6f:0} km/h" : $"{MathF.Abs(speed) * 3.6f:0} km/h";
+
+        Hud.Text(text, Context.ScreenWidth - 24 - Raylib.MeasureText(text, 30), Context.ScreenHeight - 60, 30);
     }
 
     /// <summary>The prints in the pocket along the bottom, small, with the key that picks each; the one in the hand is marked</summary>
@@ -706,7 +895,7 @@ public sealed class InstantCameraGame : Game
     }
 
     public override string DebugReport()
-        => $"[report] pieces {PieceReport()} cars {_cars.Report} prints {_prints.Count} (in hand {_inHand + 1}) put down {(_down != null ? "one to take back" : "none")} player {_scene.Player.Position}";
+        => $"[report] pieces {PieceReport()} cars {_cars.Report} prints {_prints.Count} (in hand {_inHand + 1}) put down {(_down != null ? "one to take back" : "none")} cut out {(_cut != null ? "one to put back" : "none")} player {_scene.Player.Position}";
 
     /// <summary>What the pieces in the world cost: how many, their triangles, and the memory of meshes and blocks</summary>
     private string PieceReport()

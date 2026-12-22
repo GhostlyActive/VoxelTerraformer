@@ -95,6 +95,12 @@ internal sealed class Hands
         _printUp = 0f;
     }
 
+    /// <summary>A print is about to be released: if it still dissolves where it was held, it is gone at once</summary>
+    public void Gone(Photograph print)
+    {
+        if (_fading == print) _fading = null;
+    }
+
     /// <summary>A print that was put down is in the hand again: it no longer dissolves where it was held</summary>
     public void Returned(Photograph print)
     {
@@ -107,10 +113,11 @@ internal sealed class Hands
     /// how the raised print is turned against the view: rolled by the player, and straightened
     /// to where it would be put down. <paramref name="frameTanHalf"/> is the viewfinder's
     /// opening, <paramref name="fovY"/> and <paramref name="aspect"/> those of the view, so the
-    /// viewfinder mask covers all of it.
+    /// viewfinder mask covers all of it. With <paramref name="cutting"/> the marks of the
+    /// frame are red: what is inside them will be gone from the world.
     /// </summary>
     public void Draw(ViewModelPainter painter, CameraPose eye, Photograph? print, Quaternion held,
-        float frameTanHalf, float fovY, float aspect)
+        float frameTanHalf, float fovY, float aspect, bool cutting)
     {
         painter.Begin(eye);
 
@@ -150,7 +157,7 @@ internal sealed class Hands
         painter.BeginOverlay();
 
         float mask = SmoothStep(0.55f, 0.95f, _cameraUp);
-        if (mask > 0f) DrawViewfinder(painter, mask, frameTanHalf, fovY, aspect);
+        if (mask > 0f) DrawViewfinder(painter, mask, frameTanHalf, fovY, aspect, cutting);
 
         if (_flash > 0f)
         {
@@ -169,8 +176,8 @@ internal sealed class Hands
     private static Placement Raised(Quaternion held)
         => new(Vector3.Transform(new Vector3(0f, 0f, -RaisedDistance), held), held);
 
-    /// <summary>Dark all round the square frame, and white marks at its corners</summary>
-    private static void DrawViewfinder(ViewModelPainter painter, float strength, float frameTanHalf, float fovY, float aspect)
+    /// <summary>Dark all round the square frame, and marks at its corners: white, or red while the camera cuts out</summary>
+    private static void DrawViewfinder(ViewModelPainter painter, float strength, float frameTanHalf, float fovY, float aspect, bool cutting)
     {
         (float halfWidth, float halfHeight) = ViewHalfSize(fovY, aspect);
         float frame = frameTanHalf * OverlayDistance;
@@ -182,7 +189,7 @@ internal sealed class Hands
         painter.Quad(Placement.Identity, -halfWidth, -frame, -frame, frame, z, dark);
         painter.Quad(Placement.Identity, frame, halfWidth, -frame, frame, z, dark);
 
-        var mark = new Color(255, 255, 255, (int)(strength * 220f));
+        var mark = cutting ? new Color(255, 92, 64, (int)(strength * 235f)) : new Color(255, 255, 255, (int)(strength * 220f));
         float arm = frame * 0.16f;
         float thick = frame * 0.012f;
         foreach ((float sx, float sy) in new[] { (-1f, -1f), (1f, -1f), (1f, 1f), (-1f, 1f) })
