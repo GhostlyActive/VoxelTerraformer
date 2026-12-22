@@ -19,7 +19,9 @@ namespace Games.InstantCamera;
 /// keep every block and every sculpted detail at any angle.
 ///
 /// The world is a city loosely after Los Angeles, with towers, palms, a beach and wooded hills
-/// under snowy mountains, and every game starts somewhere else in it.
+/// under snowy mountains, and every game starts somewhere else in it. Cars drive its streets;
+/// they are voxel bodies too, so a photograph takes them along, whole or cut, and put down
+/// they go on by what is left of them.
 /// </summary>
 [GameDefinition("InstantCamera", "Instant Camera", "Photograph a piece of the world and put it down somewhere else")]
 public sealed class InstantCameraGame : Game
@@ -48,10 +50,11 @@ public sealed class InstantCameraGame : Game
 
     /// <summary>
     /// A jetpack for a city of towers: with the engine's own thrust and tank it turns round at
-    /// about ninety metres, with these it goes over the tallest roof, some 170 m up, on one tank.
+    /// about ninety metres, with these it goes over the tallest tower on one tank, with some left
+    /// to pick a roof to land on.
     /// </summary>
-    private const float JetpackThrust = 45f;
-    private const float JetpackFuelSeconds = 8f;
+    internal const float JetpackThrust = 45f;
+    internal const float JetpackFuelSeconds = 8f;
 
     /// <summary>Metres a view along the ground has to stay open to count as fully open</summary>
     private const float OpenViewDistance = 120f;

@@ -94,7 +94,7 @@ internal static class Roads
         bool crossRunsNorthSouth = !RunsNorthSouth(along);
         int cross = crossRunsNorthSouth ? crossing.X : crossing.Z;
 
-        return CityGrid.RoadHalf(crossRunsNorthSouth, cross) + (CityGrid.IsBoulevard(crossRunsNorthSouth, cross) ? 1.5f : 2.5f);
+        return CityGrid.RoadHalf(crossRunsNorthSouth, cross) + (CityGrid.IsBoulevard(crossRunsNorthSouth, cross) ? 1.35f : 2.5f);
     }
 
     /// <summary>

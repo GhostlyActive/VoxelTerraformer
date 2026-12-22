@@ -100,7 +100,15 @@ internal sealed class CarPhysics
 
     private static readonly float[] FeelerReach = { 0.05f, 0.16f, 0.5f };
 
+    /// <summary>Metres a touching point may have moved and still be on the surface it felt out last time</summary>
+    private const float SameSpot = 0.03f;
+
     private readonly List<Contact> _contacts = new();
+
+    // What each touching point last felt of the surface it is in. Feeling a surface out takes
+    // dozens of questions; a point that has hardly moved is still on the same one, and one
+    // that has moved on usually finds the next lying the same way.
+    private Felt[] _felt;
     private readonly HashSet<VoxelBody> _touched = new();
     private float _pending;
     private float _still;
@@ -154,6 +162,7 @@ internal sealed class CarPhysics
     public CarPhysics(VoxelBody body, CarAnatomy anatomy, Vector3 velocity)
     {
         Anatomy = anatomy;
+        _felt = new Felt[anatomy.Shell.Length];
         Orientation = body.Rotation;
         Position = body.ToWorld(anatomy.CentreOfMass);
         Velocity = velocity;
@@ -166,6 +175,7 @@ internal sealed class CarPhysics
     public void Recut(VoxelBody body, CarAnatomy anatomy)
     {
         Anatomy = anatomy;
+        _felt = new Felt[anatomy.Shell.Length];
         Position = body.ToWorld(anatomy.CentreOfMass);
         Wake();
     }
@@ -258,14 +268,34 @@ internal sealed class CarPhysics
         _contacts.Clear();
         WheelsDown = 0;
 
-        foreach (ShellPoint point in Anatomy.Shell)
+        ShellPoint[] shell = Anatomy.Shell;
+
+        for (int i = 0; i < shell.Length; i++)
         {
+            ShellPoint point = shell[i];
+            ref Felt felt = ref _felt[i];
+
             Vector3 arm = Vector3.Transform(point.Offset, Orientation);
             Vector3 at = Position + arm;
 
-            if (!space.IsSolid(at, out VoxelBody? other)) continue;
+            if (!space.IsSolid(at, out VoxelBody? other))
+            {
+                felt.Known = false;
+                continue;
+            }
 
-            FeelSurface(space, at, out Vector3 normal, out float depth);
+            Vector3 normal;
+            bool sameSpot = felt.Known && Vector3.DistanceSquared(at, felt.At) < SameSpot * SameSpot;
+
+            if (sameSpot && SurfaceAt(space, at, felt.Normal, out float depth) && depth >= 0f)
+            {
+                normal = felt.Normal;
+            }
+            else
+            {
+                FeelSurface(space, at, felt.Known ? felt.Normal : Vector3.Zero, out normal, out depth);
+                felt = new Felt { At = at, Normal = normal, Known = true };
+            }
 
             Vector3 surface = other != null ? space.VelocityOf(other) : Vector3.Zero;
             float approach = Vector3.Dot(VelocityAt(arm) - surface, normal);
@@ -315,8 +345,8 @@ internal sealed class CarPhysics
             Vector3 hub = Position + hubArm;
 
             float nearest = float.MaxValue;
-            bool all = true;
             VoxelBody? other = null;
+            int found = 0;
 
             for (int spot = 0; spot < 4; spot++)
             {
@@ -328,15 +358,14 @@ internal sealed class CarPhysics
                     _ => right * -TyrePatch,
                 };
 
-                float reached = Reach(space, hub + aside, -up, highest, lowest, out VoxelBody? stoodOn);
+                // A little further than the spring reaches: under a car that leans, the far side
+                // of the patch is lower than the near one, and the lie of the ground needs both
+                float reached = Reach(space, hub + aside, -up, highest, lowest + TyrePatch, out VoxelBody? stoodOn);
                 met[spot] = aside - up * reached;
 
-                if (reached > lowest)
-                {
-                    all = false;
-                    continue;
-                }
+                if (reached > lowest + TyrePatch) continue;
 
+                found |= 1 << spot;
                 if (reached < nearest)
                 {
                     nearest = reached;
@@ -346,16 +375,19 @@ internal sealed class CarPhysics
 
             if (nearest > lowest) continue;
 
-            // The lie of the ground under the tyre, where all four spots found some; never far from the car's own up
+            // The lie of the ground under the tyre, along the car and across it, from the spots
+            // that found some; where a pair is incomplete the ground is taken to lie as the car
+            // does. A spring pushing along the car's own up instead would shove a leaning car
+            // along the ground. Never far from the car's up: the face of a kerb is no ground.
+            Vector3 along = (found & 0b0011) == 0b0011 ? met[0] - met[1] : forward;
+            Vector3 across = (found & 0b1100) == 0b1100 ? met[2] - met[3] : right;
+
             Vector3 normal = up;
-            if (all)
+            Vector3 lie = Vector3.Cross(across, along);
+            if (lie.LengthSquared() > 1e-8f)
             {
-                Vector3 lie = Vector3.Cross(met[2] - met[3], met[0] - met[1]);
-                if (lie.LengthSquared() > 1e-8f)
-                {
-                    lie = Vector3.Normalize(lie);
-                    if (Vector3.Dot(lie, up) > 0.85f) normal = lie;
-                }
+                lie = Vector3.Normalize(lie);
+                if (Vector3.Dot(lie, up) > 0.85f) normal = lie;
             }
 
             Vector3 arm = hubArm - up * nearest;
@@ -422,12 +454,17 @@ internal sealed class CarPhysics
     /// lie: on a piece of street put down at a slant the guess alone is off by ten degrees and
     /// more, enough to make a standing car creep and a rolling one wobble.
     /// </summary>
-    private static void FeelSurface(ISolidSpace space, Vector3 point, out Vector3 normal, out float depth)
+    private static void FeelSurface(ISolidSpace space, Vector3 point, Vector3 lastWayOut, out Vector3 normal, out float depth)
     {
         normal = Vector3.Zero;
 
+        // The way out of the surface the point was in a moment ago is the first guess, if it leads out of this one too
+        if (lastWayOut != Vector3.Zero && !space.IsSolid(point + lastWayOut * FeelerReach[1], out _)) normal = lastWayOut;
+
         foreach (float reach in FeelerReach)
         {
+            if (normal != Vector3.Zero) break;
+
             Vector3 free = Vector3.Zero;
             foreach (Vector3 feeler in Feelers)
                 if (!space.IsSolid(point + feeler * reach, out _))
@@ -647,6 +684,13 @@ internal sealed class CarPhysics
                 feelers.Add(Vector3.Normalize(new Vector3(x, y, z)));
 
         return feelers.ToArray();
+    }
+
+    private struct Felt
+    {
+        public Vector3 At;
+        public Vector3 Normal;
+        public bool Known;
     }
 
     private struct Contact

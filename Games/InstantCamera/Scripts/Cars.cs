@@ -31,8 +31,7 @@ internal sealed class Cars
     private const float TrafficRadius = 280f;
     private const float KeepBeyond = 50f;
 
-    /// <summary>One car per this many metres of lane, and never more than this many</summary>
-    private const float LaneMetresPerCar = 70f;
+    /// <summary>However much lane there is in reach, never more cars than this</summary>
     private const int MostCars = 150;
 
     /// <summary>No car appears closer than this, and none closer than the second distance where the player is looking</summary>
@@ -65,6 +64,13 @@ internal sealed class Cars
     private const float FreeSpeed = 8f;
 
     private const float GiveUpAfter = 2.5f;
+
+    /// <summary>
+    /// Metres of missing road a tyre rolls over without noticing. Where a piece of street was
+    /// put down, a gap a finger wide runs along its edge, and a driver who took that for a hole
+    /// would stand on the brake at every seam.
+    /// </summary>
+    private const float TyreSpan = 0.3f;
 
     /// <summary>
     /// A car of the traffic that has stood this long, in a jam nobody is looking at or given up
@@ -107,8 +113,8 @@ internal sealed class Cars
     /// <summary>Metres per second squared things fall with: the scene's own</summary>
     public float Gravity { get; set; } = 18f;
 
-    /// <summary>No traffic appears while this is off; what is there stays</summary>
-    public bool Spawning { get; set; } = true;
+    /// <summary>How busy the streets are: one car for every so many metres of lane in reach</summary>
+    public float LaneMetresPerCar { get; set; } = 70f;
 
     /// <summary>A car hit something hard: where, and the change of speed in metres per second</summary>
     public event Action<Vector3, float>? Crashed;
@@ -118,7 +124,6 @@ internal sealed class Cars
 
     public IReadOnlyList<Car> All => _cars;
     public int InTraffic { get; private set; }
-    public int OnTheirOwn => _cars.Count - InTraffic;
 
     public Cars(ICarHost host, CityMaterials city, CarMaterials materials, Random random)
     {
@@ -239,17 +244,22 @@ internal sealed class Cars
         var at = new Vector2(_player.X, _player.Z);
         if (arrived || _time - _surveyedWhen > 1f || Vector2.Distance(at, _surveyedAt) > 40f) Survey(at);
 
-        if (!Spawning) return;
-
+        // On arriving, all at once; after that a car or two a frame, as the world loads further
+        // out and cars drive off: building and meshing one takes about a millisecond
         int tries = arrived ? 40 * MostCars : 6;
+        int appearing = arrived ? MostCars : 2;
         int traffic = 0;
         foreach (Car car in _cars)
             if (car.Route != null)
                 traffic++;
 
-        while (traffic < _wanted && tries-- > 0)
-            if (TrySpawn(arrived))
-                traffic++;
+        while (traffic < _wanted && appearing > 0 && tries-- > 0)
+        {
+            if (!TrySpawn(arrived)) continue;
+
+            traffic++;
+            appearing--;
+        }
     }
 
     /// <summary>Which streets are in reach of the player, and how many cars that much lane takes</summary>
@@ -572,7 +582,7 @@ internal sealed class Cars
         {
             Vector2 wheel = at + direction * along + right * aside;
 
-            bool carried = _space.IsSolid(new Vector3(wheel.X, Roads.Level - 0.08f, wheel.Y), out _) &&
+            bool carried = Carries(wheel, direction, 0.08f) &&
                            !_space.IsSolid(new Vector3(wheel.X, Roads.Level + 0.12f, wheel.Y), out _);
             if (carried) continue;
 
@@ -620,13 +630,24 @@ internal sealed class Cars
         if (_space.IsSolid(new Vector3(point.X, Roads.Level + 0.38f, point.Y), out _)) return false;
         if (_space.IsSolid(new Vector3(point.X, Roads.Level + 0.53f, point.Y), out _)) return false;
         if (_space.IsSolid(new Vector3(point.X, Roads.Level + 1.3f, point.Y), out _)) return false;
-        if (!_space.IsSolid(new Vector3(point.X, Roads.Level - 0.3f, point.Y), out _)) return false;
+        if (!Carries(point, facing, 0.3f)) return false;
 
         if (!sides) return true;
 
         var right = new Vector2(-facing.Y, facing.X) * 0.8f;
         return !_space.IsSolid(new Vector3(point.X + right.X, Roads.Level + 0.53f, point.Y + right.Y), out _) &&
                !_space.IsSolid(new Vector3(point.X - right.X, Roads.Level + 0.53f, point.Y - right.Y), out _);
+    }
+
+    /// <summary>Is there road to roll on at a point, this far under its surface? A gap no longer than a tyre's footprint does not count as none.</summary>
+    private bool Carries(Vector2 point, Vector2 facing, float below)
+    {
+        float height = Roads.Level - below;
+        Vector2 span = facing * TyreSpan;
+
+        return _space.IsSolid(new Vector3(point.X, height, point.Y), out _) ||
+               _space.IsSolid(new Vector3(point.X + span.X, height, point.Y + span.Y), out _) ||
+               _space.IsSolid(new Vector3(point.X - span.X, height, point.Y - span.Y), out _);
     }
 
     private bool PlayerAt(Vector2 point)
@@ -754,10 +775,25 @@ internal sealed class Cars
         float wheelsAt = body.ToWorld(new Vector3(body.Size * 0.5f, CarModel.GroundRow, body.Size * 0.5f)).Y;
         bool onRoad = physics.Up.Y > 0.9f && MathF.Abs(wheelsAt - Roads.Level) < 0.4f;
 
+        if (facing.LengthSquared() > 1e-6f) facing = Vector2.Normalize(facing);
+
+        // Nobody is run over: with the player in front of the bonnet, the car stands
+        bool playerAhead = false;
+        for (float ahead = LookFrom; ahead < 9f && !playerAhead; ahead += LookStep)
+            playerAhead = PlayerAt(at + facing * (car.HalfLength + ahead));
+
+        if (playerAhead)
+        {
+            physics.TargetSpeed = 0f;
+            car.Holding = true;
+            return false;
+        }
+
         if (!onRoad || !Roads.TryFind(at, facing, out Leg leg, out float along, out float aside, out float askew))
         {
             physics.Steer = 0f;
             physics.TargetSpeed = FreeSpeed;
+            if (car.Holding) physics.Wake();
             car.Holding = false;
             return false;
         }

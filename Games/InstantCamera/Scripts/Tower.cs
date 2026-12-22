@@ -50,7 +50,7 @@ internal readonly record struct Tower(
     private const int HelipadRadius = 7;
 
     /// <summary>The highest roof any tower may have</summary>
-    private const int MaxHeight = 196;
+    internal const int MaxHeight = 196;
 
     /// <summary>Rows above the street the tip of a spire may reach, a few under the top of a 256-row world</summary>
     private const int MaxReach = 210;
