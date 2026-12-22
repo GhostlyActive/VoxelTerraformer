@@ -167,7 +167,7 @@ public sealed class InstantCameraGame : Game
         "1 to 5, or Tab: which of the prints in the pocket is in the hand",
         "E next to a car: get in. WASD drive, Space is the handbrake, C looks from behind or from the roof, E gets out",
         "T: off to another random place in the city | N: night, and day again",
-        "V: voxel mode | G: godmode | M: tuning | F3: debug",
+        "G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
     };
 
@@ -304,7 +304,6 @@ public sealed class InstantCameraGame : Game
 
         if (playing)
         {
-            if (Raylib.IsKeyPressed(KeyboardKey.V)) _scene.CycleMode();
             if (Raylib.IsKeyPressed(KeyboardKey.G) && !_driving.AtTheWheel) ToggleGodmode();
             if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
             if (Raylib.IsKeyPressed(KeyboardKey.N)) TurnDayAndNight();
@@ -882,8 +881,8 @@ public sealed class InstantCameraGame : Game
         Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, ink);
         Hud.Text($"Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping | X {(_cutting ? "cutting out" : "copying")}", 10, 65, 20, ink);
         Hud.Text(_driving.AtTheWheel
-            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | N night | V mode | K record | M tuning"
-            : "E get into a car | T somewhere else | N night | V mode | G godmode | Space jetpack | K record | F3 | M tuning | ESC", 10, 90, 20, ink);
+            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | N night | K record | M tuning"
+            : "E get into a car | T somewhere else | N night | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, ink);
 
         if (Context.DebugOverlay)
         {
@@ -932,10 +931,6 @@ public sealed class InstantCameraGame : Game
             float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
             Hud.Centered(note, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
         }
-
-        ModeTransition? wave = _scene.Transition;
-        ModeIndicator.Draw(Context.ScreenWidth / 2, Context.ScreenHeight - 74, _scene.Mode, _scene.SinceModeSwitch,
-            wave?.Progress01(_scene.FogEnd) ?? 1f, wave != null && wave.Remeshes, "V");
     }
 
     /// <summary>How fast the car goes, in the corner where nothing else is; in reverse it says so</summary>

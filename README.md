@@ -63,7 +63,7 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
   <sub>The same place in all three modes. Nothing is changed between the second and the third picture.</sub>
 </p>
 
-The `V` key switches between three ways of working with the same world:
+In Free Walk, the `V` key switches between three ways of working with the same world:
 
 - **Blocks:** One click removes or places a whole block.
 - **Sculpt:** A round brush works with much smaller cubes. 8 × 8 × 8 of them fit into one block.
@@ -111,7 +111,7 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Right mouse button     | Build. In Cave Dive, it places a lamp                                   |
 | Mouse wheel            | How far you can reach                                                   |
 | `Ctrl` and mouse wheel | Size of the brush                                                       |
-| `V`                    | Switch the voxel mode (Free Walk and Instant Camera)                    |
+| `V`                    | Switch the voxel mode (Free Walk)                                       |
 | `G`                    | Fly without limits, also through walls (Free Walk and Instant Camera)   |
 | `Z` and `U`            | Move the sun                                                            |
 | `F`                    | Fire the flak (Rocket Storm)                                            |
