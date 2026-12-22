@@ -107,3 +107,48 @@ public class CityGeneratorTests
         }
     }
 }
+
+/// <summary>
+/// The city's jetpack is there to get the player onto the roofs, and the towers are tall. The
+/// numbers were picked for that; this is the flight itself, with the walking player the game uses.
+/// </summary>
+public class CityJetpackTests
+{
+    [Fact]
+    public void OneTankCarriesThePlayerOverTheTallestTower()
+    {
+        // The middle of a crossing downtown: nothing overhead
+        var street = new System.Numerics.Vector3(48f, CityTerrain.CityLevel, 72f);
+
+        using var world = new VoxelWorld(null, new CityGenerator(), viewDistanceChunks: 2, worldHeight: 256);
+        world.EnsureAround(street, 1);
+
+        var settings = new VoxelEngine.Config.TerrainSettings
+        {
+            JetpackThrust = InstantCameraGame.JetpackThrust,
+            JetpackFuelSeconds = InstantCameraGame.JetpackFuelSeconds,
+        };
+
+        var player = new VoxelEngine.Input.PlayerController(street, new VoxelEngine.Config.EngineSettings(), settings) { JetpackEnabled = true };
+
+        const float dt = 1f / 60f;
+        const int jumpAt = 20;
+        float highest = 0f;
+
+        // Standing first, then a jump with the key held until the tank is empty and the climb is over
+        for (int frame = 0; frame < 60 * 40; frame++)
+        {
+            var input = new VoxelEngine.Input.PlayerInput(default, default, false, JumpPressed: frame == jumpAt, JumpHeld: frame >= jumpAt);
+            player.Step(world, input, dt);
+
+            if (frame == jumpAt - 1) Assert.True(player.IsGrounded, "the player does not stand on the street");
+
+            float height = player.Position.Y - street.Y;
+            if (frame > jumpAt && height < highest - 1f) break;
+            highest = MathF.Max(highest, height);
+        }
+
+        Assert.Equal(0f, player.Fuel01);
+        Assert.True(highest > Tower.MaxHeight + 20f, $"the jetpack turned round at {highest} m, the tallest roof is at {Tower.MaxHeight} m");
+    }
+}
