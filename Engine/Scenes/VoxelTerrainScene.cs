@@ -117,6 +117,13 @@ public sealed class VoxelTerrainScene : IDisposable
     /// <summary>A light that travels with the camera: a lantern, a headlamp. Null for none.</summary>
     public PointLight? HeadLight { get; set; }
 
+    /// <summary>
+    /// Lights that are there for as long as the game keeps them in this list, which it may
+    /// rewrite every frame: the lamps around the player at night. They share the shader's few
+    /// places with the lights that pass, the nearest first.
+    /// </summary>
+    public List<PointLight> SteadyLights { get; } = new();
+
     private struct TransientLight
     {
         public Vector3 Position;
@@ -672,7 +679,9 @@ public sealed class VoxelTerrainScene : IDisposable
     private ReadOnlySpan<PointLight> NearestLights()
     {
         _visibleLights.Clear();
-        if (_lights.Count == 0 && HeadLight == null) return ReadOnlySpan<PointLight>.Empty;
+        if (_lights.Count == 0 && SteadyLights.Count == 0 && HeadLight == null) return ReadOnlySpan<PointLight>.Empty;
+
+        _visibleLights.AddRange(SteadyLights);
 
         foreach (TransientLight light in _lights)
         {

@@ -14,20 +14,27 @@ public sealed class TerrainShader
 {
     private const string VertexSource = @"#version 330
 in vec3 vertexPosition;
-in vec3 vertexNormal;
+in vec4 vertexNormal;        // w: the block's night light, see NightLight.Code
 in vec4 vertexColor;
 uniform mat4 mvp;
 uniform mat4 matModel;
 out vec3 fragNormal;
 out vec4 fragColor;
 out vec3 fragPosition;
+out vec3 fragCell;
+flat out float fragNight;
 void main()
 {
     // Rotate the normal into world space: voxel bodies spin, and a body-local normal would
     // drag the lit side around with them
-    fragNormal = mat3(matModel) * vertexNormal;
+    fragNormal = mat3(matModel) * vertexNormal.xyz;
     fragColor = vertexColor;
     fragPosition = vec3(matModel * vec4(vertexPosition, 1.0));
+
+    // Half a block in from the face, in the mesh's own grid: the block the face belongs to
+    fragCell = vertexPosition - vertexNormal.xyz * 0.5;
+    fragNight = vertexNormal.w * 127.0;
+
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }";
 
@@ -35,6 +42,10 @@ void main()
 in vec3 fragNormal;
 in vec4 fragColor;
 in vec3 fragPosition;
+in vec3 fragCell;
+flat in float fragNight;
+uniform mat4 matModel;
+uniform float nightGlow;     // 0 by day, 1 once it is dark: how far the night lights are on
 uniform vec3 sunDirection;   // normalized, points from the sun into the world
 uniform vec3 sunColor;
 uniform vec3 ambientColor;
@@ -118,6 +129,35 @@ vec3 pointLightAt(vec3 position, vec3 normal)
     return sum;
 }
 
+// A roll between 0 and 1 that is the same for every fragment of a cell
+float chance(vec3 cell)
+{
+    vec3 p = fract(cell * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// What a night light shows instead of the lit surface, with how much of it in w. Windows come
+// on by the room, a couple of metres of them together, so a wall of glass is dark here and lit
+// there. The rooms are counted in metres from the mesh's own corner: a body that moves takes
+// its lights with it.
+vec4 nightLight(vec3 albedo)
+{
+    float code = floor(fragNight + 0.5);
+    bool window = code >= 64.0;
+    float share = (window ? code - 64.0 : code) / 63.0;
+
+    float metres = length(matModel[0].xyz);
+    vec3 room = floor(fragCell * metres / vec3(2.0, 1.0, 2.0) + 0.001) + floor(matModel[3].xyz / 32.0) * 7.0;
+    if (chance(room) >= share) return vec4(0.0);
+    if (!window) return vec4(albedo, 1.0);
+
+    // Mostly the warm light of a lamp, now and then the cold one of a screen, and not all as bright
+    vec3 warm = vec3(1.0, 0.80, 0.50);
+    vec3 cold = vec3(0.72, 0.84, 1.0);
+    return vec4(mix(warm, cold, step(0.86, chance(room + 19.0))) * (0.7 + 0.3 * chance(room + 7.0)), 1.0);
+}
+
 // Face shades of ChunkMesher's face table, blended by the squared normal components
 float directionalShade(vec3 n)
 {
@@ -137,6 +177,12 @@ void main()
 
     // The vertex colour's alpha carries emissive (0 = lit normally, 1 = self-lit)
     vec3 color = mix(lit, albedo, fragColor.a);
+
+    if (nightGlow > 0.0 && fragNight > 0.5)
+    {
+        vec4 shine = nightLight(albedo);
+        color = mix(color, shine.rgb, shine.a * nightGlow);
+    }
 
     float eyeDistance = length(fragPosition - cameraPosition);
 
@@ -194,6 +240,7 @@ void main()
     private readonly int _locGridSpacing;
     private readonly int _locGridStrength;
     private readonly int _locWorldShade;
+    private readonly int _locNightGlow;
     private Material _material;
 
     public Material Material => _material;
@@ -233,6 +280,7 @@ void main()
         _locGridSpacing = Raylib.GetShaderLocation(_shader, "gridSpacing");
         _locGridStrength = Raylib.GetShaderLocation(_shader, "gridStrength");
         _locWorldShade = Raylib.GetShaderLocation(_shader, "worldShade");
+        _locNightGlow = Raylib.GetShaderLocation(_shader, "nightGlow");
 
         _material = Raylib.LoadMaterialDefault();
         _material.Shader = _shader;
@@ -323,9 +371,26 @@ void main()
         Raylib.SetShaderValueV(_shader, _locOccluders, packed[..count], ShaderUniformDataType.Vec4, count);
     }
 
-    /// <summary>Take the lighting from the day cycle; fog uses the sky colour so the world blends into the horizon</summary>
+    /// <summary>
+    /// Take the lighting from the day cycle; fog uses the sky colour so the world blends into the
+    /// horizon, and the night lights come on as the daylight goes
+    /// </summary>
     public void SetFrame(DayNightCycle dayNight, Vector3 cameraPosition)
-        => SetLighting(dayNight.SunDirection, dayNight.SunlightColor, dayNight.AmbientColor, dayNight.SkyColor, cameraPosition);
+    {
+        SetLighting(dayNight.SunDirection, dayNight.SunlightColor, dayNight.AmbientColor, dayNight.SkyColor, cameraPosition);
+        SetNightGlow(NightGlowAt(dayNight.Daylight01));
+    }
+
+    /// <summary>How far the night lights are on for a daylight of 0 to 1: off in full day, all on well before it is dark</summary>
+    public static float NightGlowAt(float daylight)
+    {
+        float t = Math.Clamp((0.55f - daylight) / 0.35f, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    /// <summary>How far blocks with a <see cref="World.NightLight"/> are lit for the next draws: 0 by day, 1 at night</summary>
+    public void SetNightGlow(float glow)
+        => Raylib.SetShaderValue(_shader, _locNightGlow, Math.Clamp(glow, 0f, 1f), ShaderUniformDataType.Float);
 
     public void Unload()
     {

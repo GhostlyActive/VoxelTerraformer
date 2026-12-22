@@ -5,9 +5,10 @@ namespace VoxelEngine.Rendering;
 
 /// <summary>
 /// One vertex of a terrain mesh as it sits in the GPU buffer: a float position in chunk-local
-/// metres, the normal packed into three signed bytes and the colour into four unsigned ones, with
-/// emissive in the alpha channel. Twenty bytes instead of the twenty-eight of three float
-/// triples, and the same layout <see cref="GpuMesh"/> describes to the vertex array.
+/// metres, the normal packed into three signed bytes with the block's night light in the
+/// fourth, and the colour in four unsigned ones, with emissive in the alpha channel. Twenty
+/// bytes instead of the twenty-eight of three float triples, and the same layout
+/// <see cref="GpuMesh"/> describes to the vertex array.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct TerrainVertex
@@ -21,7 +22,9 @@ public struct TerrainVertex
     public sbyte NormalX;
     public sbyte NormalY;
     public sbyte NormalZ;
-    public byte Padding;
+
+    /// <summary>The block's <see cref="World.NightLight.Code"/>: it reaches the shader as the normal's fourth component</summary>
+    public byte Night;
 
     public byte R;
     public byte G;

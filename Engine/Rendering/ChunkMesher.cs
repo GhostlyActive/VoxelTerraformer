@@ -92,7 +92,7 @@ public static class ChunkMesher
                 if (!refinements.TryGetValue(index, out byte[]? field)) continue;
 
                 EmitRefinedBlock(builder, in grid, refinements, x, y, z, field,
-                    TerrainColors.ForBlock(id, worldX + x, worldY + y, worldZ + z), EmissiveOf(id), directionalShade);
+                    TerrainColors.ForBlock(id, worldX + x, worldY + y, worldZ + z), EmissiveOf(id), NightOf(id), directionalShade);
             }
 
         // The mask holds one slice: the two axes across it are two of {Size, Size, Height}
@@ -119,15 +119,17 @@ public static class ChunkMesher
     /// times per chunk, and one word does all three in a single instruction.
     ///
     /// Colour in the low 24 bits, emissive above it, then the four corner occlusion values at two
-    /// bits each, and a bit on top marking the entry as filled. All zero means "no face here".
+    /// bits each, a bit marking the entry as filled, and on top the block's night light. All zero
+    /// means "no face here".
     /// </summary>
     private readonly record struct Cell(ulong Bits)
     {
         private const int EmissiveShift = 24;
         private const int OcclusionShift = 32;
         private const ulong PresentBit = 1UL << 40;
+        private const int NightShift = 41;
 
-        public static Cell From(Color albedo, byte emissive, Span<int> occlusion) => new(
+        public static Cell From(Color albedo, byte emissive, byte night, Span<int> occlusion) => new(
             albedo.R |
             ((ulong)albedo.G << 8) |
             ((ulong)albedo.B << 16) |
@@ -136,6 +138,7 @@ public static class ChunkMesher
             ((ulong)occlusion[1] << (OcclusionShift + 2)) |
             ((ulong)occlusion[2] << (OcclusionShift + 4)) |
             ((ulong)occlusion[3] << (OcclusionShift + 6)) |
+            ((ulong)night << NightShift) |
             PresentBit);
 
         public bool Present => (Bits & PresentBit) != 0;
@@ -144,6 +147,7 @@ public static class ChunkMesher
         public byte G => (byte)(Bits >> 8);
         public byte B => (byte)(Bits >> 16);
         public byte Emissive => (byte)(Bits >> EmissiveShift);
+        public byte Night => (byte)(Bits >> NightShift);
 
         public int Occlusion(int corner) => (int)((Bits >> (OcclusionShift + corner * 2)) & 3);
     }
@@ -233,7 +237,7 @@ public static class ChunkMesher
                     AmbientOcclusion(in grid, in face, x, y, z, ambientOcclusion);
 
                     mask[cell] = Cell.From(
-                        TerrainColors.ForBlock(id, worldX + x * scale, worldY + y * scale, worldZ + z * scale), EmissiveOf(id), ambientOcclusion);
+                        TerrainColors.ForBlock(id, worldX + x * scale, worldY + y * scale, worldZ + z * scale), EmissiveOf(id), NightOf(id), ambientOcclusion);
                 }
             }
 
@@ -307,6 +311,8 @@ public static class ChunkMesher
 
     private static byte EmissiveOf(int id) => (byte)(Math.Clamp(BlockRegistry.Get(id).Emissive, 0f, 1f) * 255f);
 
+    private static byte NightOf(int id) => BlockRegistry.Get(id).Night.Code;
+
     /// <summary>
     /// A merged rectangle, and with a width and height of 1 an ordinary single face. The corner
     /// offsets of a face are 0 or 1 per axis; along the two tangents a 1 stretches to the size of
@@ -343,7 +349,7 @@ public static class ChunkMesher
             vertex[i] = builder.AddVertex(
                 (x + corner[0]) * scale, (y + corner[1]) * scale, (z + corner[2]) * scale,
                 face.Nx, face.Ny, face.Nz,
-                (byte)(cell.R * light), (byte)(cell.G * light), (byte)(cell.B * light), cell.Emissive);
+                (byte)(cell.R * light), (byte)(cell.G * light), (byte)(cell.B * light), cell.Emissive, cell.Night);
         }
 
         // Split the quad along its brighter diagonal, or the darkened corner smears across both
@@ -373,6 +379,7 @@ public static class ChunkMesher
         byte[] field,
         Color albedo,
         byte emissive,
+        byte night,
         bool directionalShade)
     {
         for (int sz = 0; sz < SubVoxels.Divisions; sz++)
@@ -420,7 +427,7 @@ public static class ChunkMesher
 
                 if (occluded) continue;
 
-                EmitSubFace(builder, in face, x, y, z, sx, sy, sz, albedo, emissive, directionalShade);
+                EmitSubFace(builder, in face, x, y, z, sx, sy, sz, albedo, emissive, night, directionalShade);
             }
         }
     }
@@ -432,6 +439,7 @@ public static class ChunkMesher
         int sx, int sy, int sz,
         Color albedo,
         byte emissive,
+        byte night,
         bool directionalShade)
     {
         const float cell = SubVoxels.CellSize;
@@ -453,7 +461,7 @@ public static class ChunkMesher
             (int cx, int cy, int cz) = face.Corners[i];
             vertex[i] = builder.AddVertex(
                 originX + cx * cell, originY + cy * cell, originZ + cz * cell,
-                face.Nx, face.Ny, face.Nz, r, g, b, emissive);
+                face.Nx, face.Ny, face.Nz, r, g, b, emissive, night);
         }
 
         builder.AddQuad(vertex[0], vertex[1], vertex[2], vertex[3]);

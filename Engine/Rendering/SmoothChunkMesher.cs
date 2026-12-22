@@ -204,7 +204,7 @@ public static class SmoothChunkMesher
         {
             if (!GatherNeighborhood(in grid, scratch, x, y, z)) continue;
 
-            (Color albedo, byte emissive) = SurfaceMaterial(
+            (Color albedo, byte emissive, byte night) = SurfaceMaterial(
                 scratch.NeighborId, scratch.NeighborSolid, x, y, z, worldX, worldY, worldZ, grid.Scale);
 
             for (int cz = 0; cz < divisions; cz++)
@@ -282,7 +282,7 @@ public static class SmoothChunkMesher
 
                     int vertex = builder.AddVertex(
                         position.X, position.Y, position.Z, normal.X, normal.Y, normal.Z,
-                        albedo.R, albedo.G, albedo.B, emissive);
+                        albedo.R, albedo.G, albedo.B, emissive, night);
 
                     scratch.EdgeVertex[key] = vertex;
                     scratch.EdgeStamp[key] = scratch.Stamp;
@@ -476,7 +476,7 @@ public static class SmoothChunkMesher
         => v.LengthSquared() < 1e-12f ? Vector3.UnitY : Vector3.Normalize(v);
 
     /// <summary>Colour of the block carrying the surface; for air, the nearest solid neighbour (the floor preferred)</summary>
-    private static (Color Albedo, byte Emissive) SurfaceMaterial(
+    private static (Color Albedo, byte Emissive, byte Night) SurfaceMaterial(
         byte[] neighborId, bool[] neighborSolid, int x, int y, int z, int worldX, int worldY, int worldZ, int scale)
     {
         const int below = 10; // slot of (0,-1,0): floors should keep their own colour
@@ -489,7 +489,7 @@ public static class SmoothChunkMesher
                 if (neighborSolid[slot])
                     bestSlot = slot;
 
-            if (bestSlot < 0) return (Color.Magenta, 0); // cannot happen: GatherNeighborhood requires anySolid
+            if (bestSlot < 0) return (Color.Magenta, 0, 0); // cannot happen: GatherNeighborhood requires anySolid
         }
 
         int dx = bestSlot % 3 - 1;
@@ -498,8 +498,9 @@ public static class SmoothChunkMesher
 
         byte id = neighborId[bestSlot];
         Color albedo = TerrainColors.ForBlock(id, worldX + (x + dx) * scale, worldY + (y + dy) * scale, worldZ + (z + dz) * scale);
-        byte emissive = (byte)(Math.Clamp(BlockRegistry.Get(id).Emissive, 0f, 1f) * 255f);
+        BlockDef block = BlockRegistry.Get(id);
+        byte emissive = (byte)(Math.Clamp(block.Emissive, 0f, 1f) * 255f);
 
-        return (albedo, emissive);
+        return (albedo, emissive, block.Night.Code);
     }
 }

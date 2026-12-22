@@ -9,7 +9,34 @@ public readonly record struct BlockDef(
     float Hardness,
     Color BaseColor,
     bool UseHeightGradient,
-    float Emissive);
+    float Emissive,
+    NightLight Night = default);
+
+/// <summary>
+/// What a block does once the sun is down: nothing; shine in its own colour, the way a lamp
+/// does; or, being a window, light up from inside, in one room here and another there. By day
+/// all three look alike, which is what sets a night light apart from an emissive block.
+/// </summary>
+public readonly record struct NightLight
+{
+    private const int WindowBit = 64;
+    private const int Full = 63;
+
+    /// <summary>
+    /// What a mesh carries for the shader, in seven bits: the share of the blocks that shine,
+    /// out of <see cref="Full"/>, and <see cref="WindowBit"/> on top for windows. 0 is none.
+    /// </summary>
+    public byte Code { get; private init; }
+
+    public static NightLight None => default;
+
+    /// <summary>Shines in its own colour when it is dark: a lamp, a lit pool</summary>
+    public static NightLight Glow => new() { Code = Full };
+
+    /// <summary>A window: when it is dark this share of them, 0 to 1, is lit from inside, and the rest stay dark</summary>
+    public static NightLight Windows(float share)
+        => new() { Code = (byte)(WindowBit + Math.Clamp((int)MathF.Round(share * Full), 1, Full)) };
+}
 
 /// <summary>
 /// Every voxel material, looked up by its id (the byte stored in the chunk). Ids
@@ -48,14 +75,14 @@ public static class BlockRegistry
     /// every time it starts. The same name with different values is a clash and throws.
     /// Only call it from Load: the mesh workers of a running scene read the definitions.
     /// </summary>
-    public static byte Register(string name, Color color, float hardness = 1f, float emissive = 0f)
+    public static byte Register(string name, Color color, float hardness = 1f, float emissive = 0f, NightLight night = default)
     {
         for (int id = FirstGameId; id < _nextGameId; id++)
         {
             BlockDef existing = _defs[id];
             if (existing.Name != name) continue;
 
-            bool same = existing.BaseColor.Equals(color) && existing.Hardness == hardness && existing.Emissive == emissive;
+            bool same = existing.BaseColor.Equals(color) && existing.Hardness == hardness && existing.Emissive == emissive && existing.Night == night;
             if (same) return (byte)id;
 
             throw new InvalidOperationException($"Block '{name}' is already registered with different values");
@@ -64,7 +91,7 @@ public static class BlockRegistry
         if (_nextGameId == 255) throw new InvalidOperationException("No free block id left");
 
         byte fresh = _nextGameId++;
-        Define(new BlockDef(fresh, name, Solid: true, hardness, color, UseHeightGradient: false, emissive));
+        Define(new BlockDef(fresh, name, Solid: true, hardness, color, UseHeightGradient: false, emissive, night));
 
         return fresh;
     }

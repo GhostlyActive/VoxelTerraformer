@@ -56,7 +56,11 @@ particles. Set the spawn, the generator, the mode, the save slot and the materia
 builds with, then call `Update`, `PumpMeshUploads`, `DrawBackground` and `Draw`.
 
 Materials: `BlockRegistry.Register(name, colour, ...)` in `Load`. Registering the same name again
-returns the same id, so a game can register every time it starts.
+returns the same id, so a game can register every time it starts. A material can be `emissive`,
+which shines always, or carry a `NightLight`, which shines only once the sun is down:
+`NightLight.Glow` in its own colour, like a lamp, and `NightLight.Windows(share)` from inside, in
+that share of the rooms. Light that falls on what is around it is a different thing:
+`scene.AddLight` for one that passes, `scene.SteadyLights` for those a game keeps itself.
 
 Dials: `Context.Tuning.AddSection("MY GAME", save)` puts the game's own values into the menu on
 **M**, next to the scene's; `Context.Store.Load<T>(key)` / `Save` keep them (or anything else,

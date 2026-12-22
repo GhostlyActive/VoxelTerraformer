@@ -46,7 +46,8 @@ public sealed class GpuMesh : IDisposable
         Rlgl.SetVertexAttribute(PositionSlot, 3, GlFloat, false, TerrainVertex.Size, 0);
         Rlgl.EnableVertexAttribute(PositionSlot);
 
-        Rlgl.SetVertexAttribute(NormalSlot, 3, GlByte, true, TerrainVertex.Size, 12);
+        // Four bytes: the normal, and behind it the block's night light
+        Rlgl.SetVertexAttribute(NormalSlot, 4, GlByte, true, TerrainVertex.Size, 12);
         Rlgl.EnableVertexAttribute(NormalSlot);
 
         Rlgl.SetVertexAttribute(ColorSlot, 4, GlUnsignedByte, true, TerrainVertex.Size, 16);

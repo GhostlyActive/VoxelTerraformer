@@ -46,7 +46,7 @@ public sealed class MeshBuilder
         return true;
     }
 
-    public int AddVertex(float x, float y, float z, float nx, float ny, float nz, byte r, byte g, byte b, byte emissive)
+    public int AddVertex(float x, float y, float z, float nx, float ny, float nz, byte r, byte g, byte b, byte emissive, byte night = 0)
     {
         if (_vertexCount == _vertices.Length) Array.Resize(ref _vertices, _vertices.Length * 2);
 
@@ -57,7 +57,7 @@ public sealed class MeshBuilder
         vertex.NormalX = TerrainVertex.PackNormal(nx);
         vertex.NormalY = TerrainVertex.PackNormal(ny);
         vertex.NormalZ = TerrainVertex.PackNormal(nz);
-        vertex.Padding = 0;
+        vertex.Night = night;
         vertex.R = r;
         vertex.G = g;
         vertex.B = b;
