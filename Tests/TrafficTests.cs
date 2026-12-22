@@ -1085,6 +1085,57 @@ public class PhotographedCarTests
     }
 
     /// <summary>
+    /// The same street, carried on by a player who hovers on the jetpack: the print is held
+    /// straight enough, but 1.3 metres too high. Straightened alone, the street comes down a
+    /// block above the one it was to carry on, a step right across both lanes. Set on the
+    /// ground as well, it lies flush, and the traffic drives on over it.
+    /// </summary>
+    [Fact]
+    public void AStreetHeldABlockTooHighIsSetDownOnTheStreet()
+    {
+        int Carry(bool onTheGround)
+        {
+            (Streets streets, Car car, Vector3 heading) = OpenRoad();
+            using Streets closing = streets;
+
+            Vector3 at = car.Body.Position;
+            var eye = new Vector3(at.X, Roads.Level + 1.62f, at.Z) + heading * 20f;
+
+            CameraPose taken = CameraPose.FromLook(eye, heading - Vector3.UnitY * 0.1f, Vector3.UnitY);
+            Photo photo = Take(streets, taken, near: 0.3f, depth: 30f);
+
+            CameraPose held = CameraPose.FromLook(eye + heading * 17.4f + Vector3.UnitY * 1.3f, heading - Vector3.UnitY * 0.13f, Vector3.UnitY, roll: 0.03f);
+            CameraPose put = PrintSnap.Apply(taken, held, out Snap snap);
+            Assert.Equal(Snap.Square, snap);
+            Assert.Equal(1f, put.Position.Y - taken.Position.Y, 3);
+
+            if (onTheGround)
+            {
+                List<Vector3> floors = Footing.RimFloors(taken, TanHalf, photo.Near, photo.Depth, Footing.SolidIn(photo.Pieces));
+                int settled = Footing.Settle(floors, taken, put, Footing.SolidIn(streets.World, streets.Standing));
+
+                Assert.Equal(-1, settled);
+                put = Moved(put, Vector3.UnitY * settled);
+            }
+
+            Place(streets, photo, put);
+            int uneven = Unevenness(streets, eye + heading * 17f, heading, 30f);
+
+            if (onTheGround)
+            {
+                streets.Run(10f);
+                streets.NobodyLeftTraffic();
+                Assert.NotNull(car.Route);
+            }
+
+            return uneven;
+        }
+
+        Assert.True(Carry(onTheGround: false) > 100, "a block too high the street lies flush too: this test tests nothing");
+        Assert.Equal(0, Carry(onTheGround: true));
+    }
+
+    /// <summary>
     /// A car put down two metres before the line of a crossing, rolling. It becomes traffic
     /// there, and like all traffic it is in the crossing only once it has been let in; here the
     /// crossing is empty and lets it in at once.

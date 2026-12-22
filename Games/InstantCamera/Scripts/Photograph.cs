@@ -52,6 +52,9 @@ internal sealed partial class Photograph : IDisposable
     /// <summary>How far into the scene the photograph reaches, in metres</summary>
     public float Depth { get; }
 
+    /// <summary>The floors it shows along the sides of its frame, where it was taken: what <see cref="Footing"/> sets it down by</summary>
+    public IReadOnlyList<Vector3> RimFloors { get; }
+
     private Photograph(VoxelTerrainScene scene, List<VoxelBody> pieces, CameraPose pose, float tanHalf, float depth)
     {
         _scene = scene;
@@ -59,6 +62,7 @@ internal sealed partial class Photograph : IDisposable
         Pose = pose;
         TanHalf = tanHalf;
         Depth = depth;
+        RimFloors = Footing.RimFloors(pose, tanHalf, Near, depth, Footing.SolidIn(pieces));
 
         _picture = Raylib.LoadRenderTexture(PictureSize, PictureSize);
         Raylib.SetTextureFilter(_picture.Texture, TextureFilter.Bilinear);

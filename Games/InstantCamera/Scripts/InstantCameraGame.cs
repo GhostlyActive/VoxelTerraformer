@@ -107,6 +107,9 @@ public sealed class InstantCameraGame : Game
     /// <summary>How the raised print is straightened right now, for the note under it</summary>
     private Snap _snap;
 
+    /// <summary>Blocks the raised print would be moved up, or down, to stand on the ground that is there</summary>
+    private int _settled;
+
     /// <summary>How the raised print is drawn turned against the view; it follows where it will go, quickly but without a jump</summary>
     private Quaternion _heldShown = Quaternion.Identity;
     private float _depth = 40f;
@@ -303,7 +306,7 @@ public sealed class InstantCameraGame : Game
         _cars.Update(dt, position, view.Position, Vector3.Normalize(view.Target - view.Position));
 
         // The print turns to where it would go down, and a little of the way each frame: it clicks into line without a jolt
-        CameraPose held = HeldPose(out _snap);
+        CameraPose held = HeldPose(out _snap, out _settled);
         Quaternion againstView = Quaternion.Normalize(Quaternion.Conjugate(CameraPose.FromCamera(_scene.Camera).Rotation) * held.Rotation);
         _heldShown = _printRaised ? Quaternion.Slerp(_heldShown, againstView, 1f - MathF.Exp(-28f * dt)) : againstView;
 
@@ -402,14 +405,22 @@ public sealed class InstantCameraGame : Game
 
     /// <summary>
     /// The pose the raised print would be put down in: as the player holds it, turned by the
-    /// roll, and straightened if it is nearly straight and snapping is on
+    /// roll; with snapping on, straightened if it is nearly straight, and then set on the
+    /// ground if the ground is within a block or two
     /// </summary>
-    private CameraPose HeldPose(out Snap snap)
+    private CameraPose HeldPose(out Snap snap, out int settled)
     {
         CameraPose held = CameraPose.FromCamera(_scene.Camera, _roll);
 
         snap = Snap.Free;
-        return _snapping && InHand is { } print ? PrintSnap.Apply(print.Pose, held, out snap) : held;
+        settled = 0;
+        if (!_snapping || !_printRaised || InHand is not { } print) return held;
+
+        CameraPose straight = PrintSnap.Apply(print.Pose, held, out snap);
+        if (snap == Snap.Free) return straight;
+
+        settled = Footing.Settle(print.RimFloors, print.Pose, straight, Footing.SolidIn(_scene.World, _scene.Bodies));
+        return new CameraPose(straight.Position + Vector3.UnitY * settled, straight.Rotation);
     }
 
     private void TakePhoto()
@@ -435,7 +446,7 @@ public sealed class InstantCameraGame : Game
     private void PlacePhoto()
     {
         Photograph print = InHand!;
-        CameraPose pose = HeldPose(out _);
+        CameraPose pose = HeldPose(out _, out _);
         PutDown? before = _down;
 
         // The print leaves the pocket, and the next one in it comes to hand
@@ -658,6 +669,8 @@ public sealed class InstantCameraGame : Game
                 Snap.Level => "level",
                 _ => _snapping ? "as held" : "as held (F: snapping is off)",
             };
+
+            if (_settled != 0) note += _settled < 0 ? ", set down on the ground" : ", lifted onto the ground";
 
             float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
             Hud.Centered(note, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);

@@ -46,7 +46,7 @@ The program starts with the game *Free Walk*. Press `ESC` and choose *Games* to 
   </tr>
   <tr>
     <td width="40%"><img src="Screenshots/Instant_Camera.jpg" width="320" alt="A tilted photo of a stone arch is held up in front of a tree"></td>
-    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. A photo held almost straight is put down straight, block on block, so a street can be carried on without a step. A photo you have put down can still be moved block by block or taken back, and five photos fit in your pocket. Cars drive through the streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The idea comes from the game <i>Viewfinder</i>.</td>
+    <td><b>Instant Camera</b><br>Take a photo of the world, and put it down somewhere else. Whatever the photo shows becomes real there. The world is a city a bit like Los Angeles, with skyscrapers, houses with palms and pools, a beach, wooded hills and snowy mountains. Every game starts at a random place in it. A photo held almost straight is put down straight, block on block and on the ground that is there, so a street can be carried on without a step. A photo you have put down can still be moved block by block or taken back, and five photos fit in your pocket. Cars drive through the streets and go round what lies in their way, and a car in a photo drives on where you put the photo down, as long as the photo shows its engine and its wheels. The idea comes from the game <i>Viewfinder</i>.</td>
   </tr>
 </table>
 
@@ -136,7 +136,7 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | Right mouse button              | Raise the photo, or lower it again                                                               |
 | Left mouse button, photo raised | Put the photo down                                                                               |
 | `Q` and `E`                     | Turn the raised photo                                                                            |
-| `F`                             | Snapping on or off: put photos down straight, or as held                                         |
+| `F`                             | Snapping on or off: put photos down straight and on the ground, or as held                       |
 | Arrow keys                      | Move the photo you just put down by one block; with `Shift`, up and down move it away and closer |
 | `R`                             | Take the photo you just put down back into your hand                                             |
 | `1` to `5`, or `Tab`            | Choose which photo from your pocket is in your hand                                              |
