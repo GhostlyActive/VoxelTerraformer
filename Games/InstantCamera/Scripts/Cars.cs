@@ -4,15 +4,6 @@ using VoxelEngine.World;
 
 namespace Games.InstantCamera;
 
-/// <summary>What the cars need of the scene they drive in</summary>
-internal interface ICarHost
-{
-    VoxelWorld World { get; }
-    IReadOnlyList<VoxelBody> Bodies { get; }
-    void AddBody(VoxelBody body);
-    void RemoveBody(VoxelBody body);
-}
-
 /// <summary>
 /// The cars of the city. Around the player there is traffic: cars keep to their lanes, keep
 /// their distance, wait their turn at crossings and stop for whatever stands in the road,
@@ -86,7 +77,7 @@ internal sealed partial class Cars
         (CarKind.Sedan, 30), (CarKind.Hatchback, 20), (CarKind.Pickup, 16), (CarKind.Van, 14), (CarKind.Coupe, 12), (CarKind.Taxi, 8),
     };
 
-    private readonly ICarHost _host;
+    private readonly IBodyHost _host;
     private readonly CarMaterials _materials;
     private readonly Random _random;
     private readonly CarSpace _space;
@@ -113,6 +104,13 @@ internal sealed partial class Cars
     /// <summary>A photographed car as the photograph holds it: what it was and how it moved</summary>
     private sealed record Frozen(Vector3 Velocity, CarKind Kind, bool Whole, int Voxels);
 
+    /// <summary>A car as it was the moment a photograph cut into it, for when that photograph is taken back</summary>
+    private sealed record Uncut(VoxelBody Body, CarKind Kind, bool Whole, CarAnatomy? Anatomy, bool Placed,
+        Vector3 Velocity, Vector3 Position, Quaternion Orientation, float Spin);
+
+    private Photograph.Placement? _lastPlacement;
+    private readonly List<Uncut> _uncut = new();
+
     /// <summary>Metres per second squared things fall with: the scene's own</summary>
     public float Gravity { get; set; } = 18f;
 
@@ -128,7 +126,7 @@ internal sealed partial class Cars
     public IReadOnlyList<Car> All => _cars;
     public int InTraffic { get; private set; }
 
-    public Cars(ICarHost host, CityMaterials city, CarMaterials materials, Random random)
+    public Cars(IBodyHost host, CityMaterials city, CarMaterials materials, Random random)
     {
         _host = host;
         _materials = materials;
@@ -190,19 +188,25 @@ internal sealed partial class Cars
     /// </summary>
     public void Placed(Photograph.Placement placement)
     {
+        _lastPlacement = placement;
+        _uncut.Clear();
+
         foreach (VoxelBody body in placement.Cut)
         {
             if (!_byBody.TryGetValue(body, out Car? car)) continue;
 
             CarAnatomy? left = CarAnatomy.Of(body, _materials);
+
+            // The frame went through the car's grid but took nothing that counts
+            if (left != null && left.Voxels == AnatomyOf(car).Voxels) continue;
+
+            _uncut.Add(new Uncut(body, car.Kind, car.Whole, car.Anatomy, car.Placed, car.Velocity, body.Position, body.Orientation, body.Spin));
+
             if (left == null)
             {
                 Remove(car);
                 continue;
             }
-
-            // The frame went through the car's grid but took nothing that counts
-            if (left.Voxels == AnatomyOf(car).Voxels) continue;
 
             car.Whole = false;
             car.Anatomy = left;
@@ -230,6 +234,81 @@ internal sealed partial class Cars
             _byBody[piece] = car;
         }
 
+        LookAgain();
+    }
+
+    /// <summary>
+    /// A photograph was taken back. The cars it had put down are in the picture again. The cars
+    /// it had cut into are whole, and they are where they were cut, moving as they moved: a
+    /// whole one finds back into traffic from there. Call it once the photograph has given the
+    /// bodies back what it took.
+    /// </summary>
+    public void TakenBack(Photograph.Placement placement)
+    {
+        foreach (VoxelBody piece in placement.Pieces)
+            if (_byBody.TryGetValue(piece, out Car? put))
+                Forget(put);
+
+        if (placement == _lastPlacement)
+        {
+            int whole = 0;
+
+            foreach (Uncut was in _uncut)
+            {
+                if (_byBody.TryGetValue(was.Body, out Car? left)) Forget(left);
+                if (was.Whole) whole++;
+
+                (was.Body.Position, was.Body.Orientation, was.Body.Spin) = (was.Position, was.Orientation, was.Spin);
+
+                var car = new Car
+                {
+                    Body = was.Body,
+                    Kind = was.Kind,
+                    Whole = was.Whole,
+                    Anatomy = was.Anatomy,
+                    Placed = was.Placed,
+                };
+
+                car.Physics = new CarPhysics(was.Body, AnatomyOf(car), was.Velocity) { Powered = true };
+                _cars.Add(car);
+                _byBody[was.Body] = car;
+            }
+
+            _uncut.Clear();
+            _lastPlacement = null;
+            MakeRoomFor(whole);
+        }
+
+        LookAgain();
+    }
+
+    /// <summary>
+    /// Whole cars are back that the streets have replaced since they went. For each one too
+    /// many, a car of the traffic goes that nobody is looking at; otherwise putting a
+    /// photograph down and taking it back, over and over, would fill the city with cars.
+    /// </summary>
+    private void MakeRoomFor(int back)
+    {
+        int traffic = 0;
+        foreach (Car car in _cars)
+            if (car.Route != null)
+                traffic++;
+
+        int tooMany = Math.Min(back, traffic + back - _wanted);
+
+        for (int i = _cars.Count - 1; i >= 0 && tooMany > 0; i--)
+        {
+            Car car = _cars[i];
+            if (car.Route == null || car.Placed || Seen(car.Body.Position)) continue;
+
+            Remove(car);
+            tooMany--;
+        }
+    }
+
+    /// <summary>The world changed: everything that had come to rest looks again at what it rests on</summary>
+    private void LookAgain()
+    {
         foreach (Car car in _cars)
         {
             if (car.Physics == null) continue;
@@ -715,10 +794,16 @@ internal sealed partial class Cars
 
     private void Remove(Car car)
     {
+        Forget(car);
+        _host.RemoveBody(car.Body);
+    }
+
+    /// <summary>The body is no longer a car of the city's, though it may well stay in the scene</summary>
+    private void Forget(Car car)
+    {
         _rightOfWay.Forget(car);
         _cars.Remove(car);
         _byBody.Remove(car.Body);
-        _host.RemoveBody(car.Body);
     }
 
     // --- Cars on their own ---

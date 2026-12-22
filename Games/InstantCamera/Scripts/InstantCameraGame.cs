@@ -18,6 +18,9 @@ namespace Games.InstantCamera;
 /// whatever angle it was held. The pieces are free voxel bodies with their own grids, so they
 /// keep every block and every sculpted detail at any angle.
 ///
+/// The print put down last is not final: it can be moved block by block, or taken back into
+/// the hand, and then the place is exactly what it was. A few prints fit in the pocket.
+///
 /// The world is a city loosely after Los Angeles, with towers, palms, a beach and wooded hills
 /// under snowy mountains, and every game starts somewhere else in it. Cars drive its streets;
 /// they are voxel bodies too, so a photograph takes them along, whole or cut, and put down
@@ -62,11 +65,37 @@ public sealed class InstantCameraGame : Game
     private CityGenerator _city = null!;
     private VoxelTerrainScene _scene = null!;
     private TerrainSettings _settings = null!;
+    private IBodyHost _host = null!;
     private Cars _cars = null!;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
 
-    private Photograph? _photo;
+    /// <summary>Prints the player carries at most; with the pocket full, a new photograph takes the place of the one in the hand</summary>
+    private const int PocketSize = 5;
+
+    /// <summary>Seconds after putting a print down for which the keys that move it and take it back are named on screen</summary>
+    private const float PutHintSeconds = 10f;
+
+    /// <summary>The prints the player carries, in the order they were taken, and which of them is in the hand</summary>
+    private readonly List<Photograph> _prints = new();
+    private int _inHand = -1;
+
+    /// <summary>
+    /// The print that was put down last, with what it did to the world, the pose it lies in and
+    /// where the player stood: until the next one is put down it can be moved and taken back
+    /// </summary>
+    private sealed record PutDown(Photograph Print, Photograph.Placement Placement, CameraPose Pose, Vector3 StoodAt);
+
+    private PutDown? _down;
+    private float _sincePut = float.MaxValue;
+
+    /// <summary>
+    /// The player has stayed near the print they put down, so the ground it lies in is still
+    /// loaded and the print can be moved. Once they have been further away it cannot, though
+    /// it can still be taken back.
+    /// </summary>
+    private bool _stayedNear;
+
     private bool _aiming;
     private bool _shootWhenUp;
     private bool _printRaised;
@@ -95,6 +124,8 @@ public sealed class InstantCameraGame : Game
         "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
         "Wheel, or two fingers on a trackpad: how deep the photograph reaches, from 4 m to 1 km",
         "F: put prints down straight when they are held nearly straight, or exactly as held",
+        "Arrow keys: move the print just put down by a block, Shift with up and down: away and closer | R: take it back",
+        "1 to 5, or Tab: which of the prints in the pocket is in the hand",
         "T: off to another random place in the city",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
@@ -127,7 +158,8 @@ public sealed class InstantCameraGame : Game
             Settings = _settings,
         });
 
-        _cars = new Cars(new SceneHost(_scene), _city.Materials, carMaterials, Random.Shared);
+        _host = new SceneHost(_scene);
+        _cars = new Cars(_host, _city.Materials, carMaterials, Random.Shared);
         _cars.Crashed += OnCrash;
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
@@ -147,13 +179,14 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Define("crash", new SfxShape(0.22f, 140f, 55f, 0.9f, 9f));
     }
 
-    /// <summary>The scene as the cars need it: the world to drive on and the bodies to put themselves among</summary>
-    private sealed class SceneHost(VoxelTerrainScene scene) : ICarHost
+    /// <summary>The scene as the cars and the photographs need it: the world, and the bodies to put theirs among</summary>
+    private sealed class SceneHost(VoxelTerrainScene scene) : IBodyHost
     {
         public VoxelWorld World => scene.World;
         public IReadOnlyList<VoxelBody> Bodies => scene.Bodies;
         public void AddBody(VoxelBody body) => scene.AddBody(body);
         public void RemoveBody(VoxelBody body) => scene.RemoveBody(body);
+        public void WithdrawBody(VoxelBody body) => scene.WithdrawBody(body);
     }
 
     /// <summary>A car hit something: dust where it happened, and a thud that is louder the harder and the nearer it was</summary>
@@ -209,13 +242,15 @@ public sealed class InstantCameraGame : Game
             Context.ShowStatus(_snapping ? "Snapping on: a print held nearly straight goes down straight" : "Snapping off: a print goes down exactly as it is held");
         }
 
+        PickPrint();
+
         bool leftPressed = Raylib.IsMouseButtonPressed(MouseButton.Left);
         bool leftDown = Raylib.IsMouseButtonDown(MouseButton.Left);
         bool rightPressed = Raylib.IsMouseButtonPressed(MouseButton.Right);
 
         // A click raises the print and the next lowers it: holding one button while clicking the
         // other does not work on a trackpad
-        if (_photo == null) _printRaised = false;
+        if (InHand == null) _printRaised = false;
         else if (rightPressed && !_aiming) _printRaised = !_printRaised;
 
         bool place = false;
@@ -229,7 +264,7 @@ public sealed class InstantCameraGame : Game
             {
                 // Until the picture shows, the pieces are still being meshed: putting them down
                 // now would have to wait for that in the middle of a frame
-                if (_photo!.Ready) place = true;
+                if (InHand!.Ready) place = true;
                 else Context.ShowStatus("Still developing");
             }
         }
@@ -268,7 +303,7 @@ public sealed class InstantCameraGame : Game
         _cars.Update(dt, position, view.Position, Vector3.Normalize(view.Target - view.Position));
 
         // The print turns to where it would go down, and a little of the way each frame: it clicks into line without a jolt
-        CameraPose held = Held(out _snap);
+        CameraPose held = HeldPose(out _snap);
         Quaternion againstView = Quaternion.Normalize(Quaternion.Conjugate(CameraPose.FromCamera(_scene.Camera).Rotation) * held.Rotation);
         _heldShown = _printRaised ? Quaternion.Slerp(_heldShown, againstView, 1f - MathF.Exp(-28f * dt)) : againstView;
 
@@ -276,7 +311,81 @@ public sealed class InstantCameraGame : Game
         if (place) PlacePhoto();
         if (_aiming && _shootWhenUp && _hands.CameraUp) TakePhoto();
 
-        _photo?.Develop(dt);
+        // And after the cars' step, so a print that is moved or taken back finds them where this frame shows them
+        _sincePut += dt;
+        if (_down != null) _stayedNear &= StillLoaded(_down.StoodAt, position);
+        AdjustPutDown();
+
+        // Every print in the pocket develops, not only the one in the hand
+        foreach (Photograph print in _prints) print.Develop(dt);
+    }
+
+    /// <summary>The print in the hand, if the pocket holds any</summary>
+    private Photograph? InHand => _inHand >= 0 ? _prints[_inHand] : null;
+
+    /// <summary>The number keys and Tab bring another print of the pocket to hand</summary>
+    private void PickPrint()
+    {
+        int wanted = _inHand;
+
+        for (int slot = 0; slot < _prints.Count && slot < 9; slot++)
+            if (Raylib.IsKeyPressed(KeyboardKey.One + slot))
+                wanted = slot;
+
+        if (Raylib.IsKeyPressed(KeyboardKey.Tab) && _prints.Count > 1) wanted = (_inHand + 1) % _prints.Count;
+        if (wanted == _inHand) return;
+
+        _inHand = wanted;
+        _roll = 0f;
+        _hands.Changed();
+    }
+
+    /// <summary>
+    /// The arrow keys move the print that was put down last by a block, the way the player sees
+    /// it: left, right, up and down, and with Shift away and closer. R takes it back into the
+    /// hand. Not while the tuning menu is open, which those keys belong to then.
+    /// </summary>
+    private void AdjustPutDown()
+    {
+        if (Context.Tuning.IsOpen) return;
+
+        if (Raylib.IsKeyPressed(KeyboardKey.R))
+        {
+            TakeBack();
+            return;
+        }
+
+        if (_down == null) return;
+
+        (Vector3 right, Vector3 up, Vector3 away) = PrintSnap.AxesSeenBy(CameraPose.FromCamera(_scene.Camera));
+        bool depth = Raylib.IsKeyDown(KeyboardKey.LeftShift) || Raylib.IsKeyDown(KeyboardKey.RightShift);
+
+        Vector3 step = Vector3.Zero;
+        if (Raylib.IsKeyPressed(KeyboardKey.Left)) step -= right;
+        if (Raylib.IsKeyPressed(KeyboardKey.Right)) step += right;
+        if (Raylib.IsKeyPressed(KeyboardKey.Up)) step += depth ? away : up;
+        if (Raylib.IsKeyPressed(KeyboardKey.Down)) step -= depth ? away : up;
+
+        if (step == Vector3.Zero) return;
+
+        if (_stayedNear) MovePutDown(step);
+        else Context.ShowStatus("You have been too far away to move it still; R takes it back");
+    }
+
+    /// <summary>
+    /// Is the ground a print was put down into still loaded for a player who has walked on?
+    /// Moving the print cuts into the world again, and only loaded chunks can be cut. Chunks
+    /// are dropped two further out than they are loaded, so what was there when the print went
+    /// down is still there as long as the player stays within two chunks of where they stood.
+    /// Taking a print back needs no such thing: that reaches chunks that were unloaded too.
+    /// </summary>
+    internal static bool StillLoaded(Vector3 stoodAt, Vector3 now)
+    {
+        int acrossX = ChunkOf(now.X) - ChunkOf(stoodAt.X);
+        int acrossZ = ChunkOf(now.Z) - ChunkOf(stoodAt.Z);
+        return acrossX * acrossX + acrossZ * acrossZ <= 4;
+
+        static int ChunkOf(float metres) => (int)MathF.Floor(metres / Chunk.Size);
     }
 
     public override void UpdateAlways() => _scene.PumpMeshUploads();
@@ -287,7 +396,7 @@ public sealed class InstantCameraGame : Game
     {
         _scene.Draw();
 
-        _hands.Draw(_painter, CameraPose.FromCamera(_scene.Camera), _photo, _heldShown, TanHalf(),
+        _hands.Draw(_painter, CameraPose.FromCamera(_scene.Camera), InHand, _heldShown, TanHalf(),
             _scene.Camera.FovY, Context.ScreenWidth / (float)Context.ScreenHeight);
     }
 
@@ -295,18 +404,27 @@ public sealed class InstantCameraGame : Game
     /// The pose the raised print would be put down in: as the player holds it, turned by the
     /// roll, and straightened if it is nearly straight and snapping is on
     /// </summary>
-    private CameraPose Held(out Snap snap)
+    private CameraPose HeldPose(out Snap snap)
     {
         CameraPose held = CameraPose.FromCamera(_scene.Camera, _roll);
 
         snap = Snap.Free;
-        return _snapping && _photo != null ? PrintSnap.Apply(_photo.Pose, held, out snap) : held;
+        return _snapping && InHand is { } print ? PrintSnap.Apply(print.Pose, held, out snap) : held;
     }
 
     private void TakePhoto()
     {
-        _photo?.Dispose();
-        _photo = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed);
+        Photograph shot = Photograph.Take(_scene, _scene.Camera, TanHalf(), _depth, _cars.Photographed);
+
+        if (_prints.Count >= PocketSize && InHand is { } old)
+        {
+            old.Dispose();
+            _prints.RemoveAt(_inHand);
+            Context.ShowStatus("The pocket is full: the print in your hand made way for the new one");
+        }
+
+        _prints.Add(shot);
+        _inHand = _prints.Count - 1;
         _aiming = false;
         _roll = 0f;
 
@@ -316,14 +434,98 @@ public sealed class InstantCameraGame : Game
 
     private void PlacePhoto()
     {
-        _cars.Placed(_photo!.Place(Held(out _)));
-        _hands.Placed(_photo, _heldShown);
-        _photo = null;
+        Photograph print = InHand!;
+        CameraPose pose = HeldPose(out _);
+        PutDown? before = _down;
+
+        // The print leaves the pocket, and the next one in it comes to hand
+        _prints.RemoveAt(_inHand);
+        _inHand = Math.Min(_inHand, _prints.Count - 1);
+
+        Put(print, pose, _scene.Player.Position);
+        _stayedNear = true;
+        _hands.Placed(print, _heldShown);
         _printRaised = false;
         _roll = 0f;
+        _sincePut = 0f;
+
+        // Only one print can be taken back: the one before it stays where it lies for good.
+        // Released after the hands were given the new one, which they may still have been showing.
+        before?.Print.Dispose();
 
         FreePlayer();
         Context.Audio.Play("place", 0.6f, 1f);
+    }
+
+    /// <summary>Puts a print down in a pose and holds on to what that did, so that it can be moved or taken back</summary>
+    private void Put(Photograph print, CameraPose pose, Vector3 stoodAt)
+    {
+        Photograph.Placement placement = print.Place(_host, pose);
+        _cars.Placed(placement);
+
+        _down = new PutDown(print, placement, pose, stoodAt);
+    }
+
+    /// <summary>Takes the print that was put down last out of the world again, and with it everything it did there</summary>
+    private PutDown Lift()
+    {
+        PutDown down = _down!;
+
+        down.Print.TakeBack(down.Placement);
+        _cars.TakenBack(down.Placement);
+        _down = null;
+
+        return down;
+    }
+
+    /// <summary>The print that was put down last is in the hand again, and the place is what it was</summary>
+    private void TakeBack()
+    {
+        if (_down == null)
+        {
+            Context.ShowStatus("Nothing to take back");
+            return;
+        }
+
+        PutDown down = Lift();
+
+        _prints.Add(down.Print);
+        _inHand = _prints.Count - 1;
+        _printRaised = false;
+        _roll = 0f;
+        _sincePut = float.MaxValue;
+        _hands.Returned(down.Print);
+
+        Unbury(down.StoodAt);
+        Context.Audio.Play("place", 0.5f, 1.6f);
+        Context.ShowStatus("Taken back: the print is in your hand again");
+    }
+
+    /// <summary>
+    /// Moves the print that was put down last: it is taken back and put down again that much
+    /// further on, so what it had cut away is whole again and the cut is made afresh
+    /// </summary>
+    private void MovePutDown(Vector3 step)
+    {
+        PutDown down = Lift();
+
+        Put(down.Print, new CameraPose(down.Pose.Position + step, down.Pose.Rotation), down.StoodAt);
+        _sincePut = 0f;
+
+        Unbury(down.StoodAt);
+        Context.Audio.Play("place", 0.3f, 1.3f);
+    }
+
+    /// <summary>
+    /// What a print had cut away is back, and may have closed around the player: then they are
+    /// put where they stood when they put the print down, which was free then and is again
+    /// </summary>
+    private void Unbury(Vector3 stoodAt)
+    {
+        if (_scene.Godmode) return;
+
+        if (_scene.Player.IsBuried(_scene.World)) _scene.Player.Teleport(stoodAt);
+        FreePlayer();
     }
 
     /// <summary>
@@ -345,7 +547,7 @@ public sealed class InstantCameraGame : Game
 
     /// <summary>
     /// Off to another random place in the city. The ground there is built before the player
-    /// lands on it, which stalls a moment; the photograph in hand comes along.
+    /// lands on it, which stalls a moment; the prints in the pocket come along.
     /// </summary>
     private void Travel()
     {
@@ -422,13 +624,20 @@ public sealed class InstantCameraGame : Game
     public override void DrawHud()
     {
         Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, Color.Black);
-        Hud.Text("F snapping | T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 65, 20, Color.Black);
+        Hud.Text("Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping", 10, 65, 20, Color.Black);
+        Hud.Text("T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, Color.Black);
 
         if (Context.DebugOverlay)
         {
-            Hud.Text($"Pieces {PieceReport()} | Photo {(_photo != null ? $"{_photo.Depth:0} m" : "none")}", 10, 90, 20, Color.DarkBlue);
-            Hud.Text($"Cars {_cars.Report}", 10, 115, 20, Color.DarkBlue);
+            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {(_down?.Placement.KeptBytes ?? 0) / (1024f * 1024f):0.0} MB", 10, 115, 20, Color.DarkBlue);
+            Hud.Text($"Cars {_cars.Report}", 10, 140, 20, Color.DarkBlue);
         }
+
+        DrawPocket();
+
+        // Right after a print was put down: what can still be done about it
+        if (_down != null && _sincePut < PutHintSeconds && !_printRaised && !_hands.CameraUp)
+            Hud.Centered(_stayedNear ? "Arrow keys move it by a block, Shift for away and closer | R takes it back" : "R takes it back", Context.ScreenWidth / 2, Context.ScreenHeight - 100, 16);
 
         // Looking through the viewfinder, the frame is the aim; otherwise the crosshair is
         if (_hands.CameraUp)
@@ -459,8 +668,32 @@ public sealed class InstantCameraGame : Game
             wave?.Progress01(_scene.FogEnd) ?? 1f, wave != null && wave.Remeshes, "V");
     }
 
+    /// <summary>The prints in the pocket along the bottom, small, with the key that picks each; the one in the hand is marked</summary>
+    private void DrawPocket()
+    {
+        const int size = 54;
+        const int gap = 8;
+        int y = Context.ScreenHeight - 44 - size;
+
+        for (int slot = 0; slot < _prints.Count; slot++)
+        {
+            Photograph print = _prints[slot];
+            int x = 12 + slot * (size + gap);
+            bool inHand = slot == _inHand;
+
+            Raylib.DrawRectangle(x - 3, y - 3, size + 6, size + 12, inHand ? Hud.Accent : new Color(246, 244, 236, 230));
+
+            // A render texture is stored bottom row first
+            var source = new Rectangle(0f, 0f, print.Picture.Width, -print.Picture.Height);
+            Raylib.DrawTexturePro(print.Picture, source, new Rectangle(x, y, size, size), Vector2.Zero, 0f, Color.White);
+            Raylib.DrawRectangle(x, y, size, size, new Color(96, 90, 80, (int)(print.Cover * 255f)));
+
+            Raylib.DrawText((slot + 1).ToString(), x + size / 2 - 3, y + size - 1, 10, Color.Black);
+        }
+    }
+
     public override string DebugReport()
-        => $"[report] pieces {PieceReport()} cars {_cars.Report} photo {(_photo != null ? "held" : "none")} player {_scene.Player.Position}";
+        => $"[report] pieces {PieceReport()} cars {_cars.Report} prints {_prints.Count} (in hand {_inHand + 1}) put down {(_down != null ? "one to take back" : "none")} player {_scene.Player.Position}";
 
     /// <summary>What the pieces in the world cost: how many, their triangles, and the memory of meshes and blocks</summary>
     private string PieceReport()
@@ -475,8 +708,8 @@ public sealed class InstantCameraGame : Game
 
     public override void Unload()
     {
-        _photo?.Dispose();
-        _hands.Dispose();
+        foreach (Photograph print in _prints) print.Dispose();
+        _down?.Print.Dispose();
         _painter.Dispose();
         _scene.Dispose();
     }

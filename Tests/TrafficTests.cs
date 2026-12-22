@@ -348,7 +348,7 @@ public class RightOfWayTests
 }
 
 /// <summary>A piece of the city with its traffic, stepped frame by frame without a window</summary>
-internal sealed class Streets : ICarHost, IDisposable
+internal sealed class Streets : IBodyHost, IDisposable
 {
     public const float FrameSeconds = 1f / 60f;
 
@@ -386,6 +386,7 @@ internal sealed class Streets : ICarHost, IDisposable
 
     public void AddBody(VoxelBody body) => Standing.Add(body);
     public void RemoveBody(VoxelBody body) => Standing.Remove(body);
+    public void WithdrawBody(VoxelBody body) => Standing.Remove(body);
 
     public void Run(float seconds, Action? eachFrame = null)
     {
@@ -882,32 +883,21 @@ public class PhotographedCarTests
         return new Photo(pieces, copies, from, near, depth);
     }
 
-    /// <summary>Puts a photograph down as seen from <paramref name="to"/>; with <paramref name="only"/>, just that one of its pieces</summary>
-    private static void Place(Streets streets, Photo photo, CameraPose to, VoxelBody? only = null)
+    /// <summary>Puts a photograph down as seen from <paramref name="to"/>, the way the game does; with <paramref name="only"/>, just that one of its pieces</summary>
+    private static Photograph.Placement Place(Streets streets, Photo photo, CameraPose to, VoxelBody? only = null)
     {
-        FrustumVolume volume = FrustumVolume.FromPose(to, TanHalf, TanHalf, photo.Near, photo.Depth);
-        var cut = new List<VoxelBody>();
-
-        streets.World.CarveInside(volume, PreciseReach);
-        foreach (VoxelBody body in streets.Standing.ToList())
-        {
-            if (body.CarveInside(volume, PreciseReach) == 0) continue;
-
-            cut.Add(body);
-            if (body.IsEmpty) streets.RemoveBody(body);
-        }
-
         List<VoxelBody> pieces = only != null ? new List<VoxelBody> { only } : photo.Pieces;
-        (Quaternion rotation, Vector3 translation) = CameraPose.Between(photo.From, to);
 
-        foreach (VoxelBody piece in pieces)
-        {
-            piece.Position = Vector3.Transform(piece.Position, rotation) + translation;
-            piece.Orientation = Quaternion.Normalize(rotation * piece.Orientation);
-            streets.AddBody(piece);
-        }
+        Photograph.Placement placement = Photograph.Placement.Put(streets, pieces, photo.From, to, TanHalf, photo.Near, photo.Depth, PreciseReach);
+        streets.Cars.Placed(placement);
+        return placement;
+    }
 
-        streets.Cars.Placed(new Photograph.Placement(rotation, pieces, cut));
+    /// <summary>Takes a photograph back, the way the game does</summary>
+    private static void TakeBack(Streets streets, Photograph.Placement placement)
+    {
+        placement.TakeBack();
+        streets.Cars.TakenBack(placement);
     }
 
     /// <summary>A quiet street after a few seconds of traffic, and a car on it with nobody near</summary>
@@ -1428,5 +1418,295 @@ public class PhotographedCarTests
         streets.Run(3f);
         Assert.DoesNotContain(car, streets.Cars.All);
         streets.NobodyLeftTraffic();
+    }
+
+    // --- Taking a photograph back ---
+
+    private static Photo Nothing(CameraPose from, float depth) => new(new List<VoxelBody>(), new Dictionary<VoxelBody, VoxelBody>(), from, 0.3f, depth);
+
+    /// <summary>
+    /// A street with a car on it, photographed and put down thirty metres on at a slant, into
+    /// the road, the kerb and the houses. Taken back seconds later, nothing shows that it ever
+    /// lay there: not one block of the world differs, and the pieces are out of the world and
+    /// where they were photographed.
+    /// </summary>
+    [Fact]
+    public void APhotographTakenBackLeavesThePlaceAsItWas()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        WorldSnapshot world = WorldSnapshot.Of(streets.World);
+
+        CameraPose from = Behind(car, 12f);
+        Photo photo = Take(streets, from, near: 0.3f, depth: 22f);
+        List<BodySnapshot> pieces = photo.Pieces.Select(BodySnapshot.Of).ToList();
+        Assert.True(pieces.Count >= 2);
+
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+        CameraPose to = CameraPose.FromLook(from.Position + heading * 30f + Vector3.UnitY * 1.3f, heading + right * 0.45f - Vector3.UnitY * 0.3f, Vector3.UnitY, roll: 0.2f);
+
+        Photograph.Placement placement = Place(streets, photo, to);
+        Assert.True(world.Differing(streets.World) > 0);
+        Assert.True(placement.KeptBytes > 0);
+        Assert.All(photo.Pieces, piece => Assert.Contains(piece, streets.Standing));
+
+        streets.Run(3f);
+        TakeBack(streets, placement);
+
+        Assert.Equal(0, world.Differing(streets.World));
+
+        for (int i = 0; i < photo.Pieces.Count; i++)
+        {
+            VoxelBody piece = photo.Pieces[i];
+
+            Assert.DoesNotContain(piece, streets.Standing);
+            Assert.Null(streets.Cars.CarOf(piece));
+            Assert.Equal(pieces[i].Position, piece.Position);
+            Assert.Equal(pieces[i].Orientation, piece.Orientation);
+            pieces[i].AssertSame(piece);
+        }
+
+        // It was taken back, not put away: it cannot be taken back a second time
+        Assert.Throws<InvalidOperationException>(placement.TakeBack);
+    }
+
+    /// <summary>
+    /// A second photograph put down across the first: it cuts into the first one's pieces and
+    /// into the world around them. Taken back, the first one's pieces are whole again, voxel
+    /// for voxel and with every cut face they had, and stand where they stood.
+    /// </summary>
+    [Fact]
+    public void TakenBackAPhotographGivesBackWhatItCutOutOfAnEarlierOne()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        CameraPose from = Behind(car, 12f);
+        Photo first = Take(streets, from, near: 0.3f, depth: 22f);
+        VoxelBody street = first.Pieces[0];
+
+        var right = new Vector3(-heading.Z, 0f, heading.X);
+        CameraPose to = CameraPose.FromLook(from.Position + heading * 30f + Vector3.UnitY * 0.8f, heading + right * 0.2f, Vector3.UnitY, roll: -0.3f);
+        Place(streets, first, to, only: street);
+
+        WorldSnapshot world = WorldSnapshot.Of(streets.World);
+        BodySnapshot piece = BodySnapshot.Of(street);
+        Assert.True(street.RefinementCount > 0);
+
+        // A picture of nothing, put down from the side through the piece and the road under it
+        Vector3 beside = street.Position - right * 14f + Vector3.UnitY * 3f;
+        CameraPose across = CameraPose.FromLook(beside, street.Position - Vector3.UnitY * 2f - beside, Vector3.UnitY);
+        Photograph.Placement second = Place(streets, Nothing(across, 30f), across);
+
+        Assert.Contains(street, second.Cut);
+        Assert.True(world.Differing(streets.World) > 0);
+
+        TakeBack(streets, second);
+
+        piece.AssertSame(street);
+        Assert.Equal(piece.Position, street.Position);
+        Assert.Contains(street, streets.Standing);
+        Assert.Equal(0, world.Differing(streets.World));
+    }
+
+    /// <summary>
+    /// The engine and the front wheels of a car are cut away, and the road ahead of it. What is
+    /// left rolls on and stops. Taken back, the car is whole, stands where it was cut, and is
+    /// back in traffic within seconds, on a road that is there again.
+    /// </summary>
+    [Fact]
+    public void ACarAPhotographCutIntoIsWholeAgainWhenItIsTakenBack()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        Vector3 at = body.Position;
+        BodySnapshot whole = BodySnapshot.Of(body);
+        float speed = car.Velocity.Length();
+        Assert.True(speed > 4f);
+
+        CameraPose over = CameraPose.FromLook(new Vector3(at.X, Roads.Level + 1f, at.Z) + heading * 12f, -heading, Vector3.UnitY);
+        Photograph.Placement placement = Place(streets, Nothing(over, 12f), over);
+
+        Assert.False(car.Whole);
+        streets.Run(2f);
+        Assert.True(Vector3.Distance(body.Position, at) > 1f);
+
+        TakeBack(streets, placement);
+
+        Car again = streets.Cars.CarOf(body)!;
+        whole.AssertSame(body);
+        Assert.True(again.Whole);
+        Assert.Null(again.Anatomy);
+        Assert.False(again.Placed);
+        Assert.Equal(at, body.Position);
+        Assert.Equal(whole.Orientation, body.Orientation);
+        Assert.True(MathF.Abs(again.Velocity.Length() - speed) < 0.01f, $"it had {speed} m/s and has {again.Velocity.Length()}");
+        Assert.DoesNotContain(car, streets.Cars.All);
+
+        Assert.True(streets.RunUntil(() => again.Route != null, atMost: 8f), $"not back in traffic after 8 s, at {body.Position}");
+
+        Vector3 from = body.Position;
+        streets.Run(4f);
+        Assert.True(Vector3.Dot(body.Position - from, heading) > 15f);
+        Assert.NotNull(again.Route);
+    }
+
+    /// <summary>A car that was wholly inside the frame is gone; taken back, the photograph gives it back to the street</summary>
+    [Fact]
+    public void ACarAPhotographLeftNothingOfIsBackWhenItIsTakenBack()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        BodySnapshot whole = BodySnapshot.Of(body);
+
+        CameraPose over = Behind(car, 12f);
+        Photograph.Placement placement = Place(streets, Nothing(over, 22f), over);
+        Assert.DoesNotContain(body, streets.Standing);
+        Assert.True(body.IsEmpty);
+
+        streets.Run(1f);
+        TakeBack(streets, placement);
+
+        Assert.Contains(body, streets.Standing);
+        whole.AssertSame(body);
+        Assert.Equal(whole.Position, body.Position);
+
+        Car again = streets.Cars.CarOf(body)!;
+        Assert.True(again.Whole);
+        Assert.Equal(car.Kind, again.Kind);
+        Assert.Single(streets.Cars.All, one => one.Body == body);
+
+        Assert.True(streets.RunUntil(() => again.Route != null, atMost: 8f), $"not back in traffic after 8 s, at {body.Position}");
+
+        Vector3 from = body.Position;
+        streets.Run(4f);
+        Assert.True(Vector3.Dot(body.Position - from, heading) > 15f);
+    }
+
+    /// <summary>
+    /// A photograph that takes a car off the street, left lying for a few seconds and taken
+    /// back, again and again. Each time the streets fill the gap, and each time the car comes
+    /// back. The city does not fill up with cars for it: for the one that comes back, one goes
+    /// that nobody is looking at.
+    /// </summary>
+    [Fact]
+    public void PuttingDownAndTakingBackOverAndOverDoesNotFillTheStreetsWithCars()
+    {
+        (Streets streets, Car car, _) = OpenRoad();
+        using Streets closing = streets;
+
+        VoxelBody body = car.Body;
+        int cars = streets.Cars.All.Count;
+
+        for (int round = 0; round < 6; round++)
+        {
+            Car now = streets.Cars.CarOf(body)!;
+            Vector3 heading = Streets.Heading(now);
+            Vector3 at = body.Position;
+
+            CameraPose over = CameraPose.FromLook(new Vector3(at.X, Roads.Level + 1f, at.Z) - heading * 12f, heading, Vector3.UnitY);
+            Photograph.Placement placement = Place(streets, Nothing(over, 22f), over);
+            Assert.Null(streets.Cars.CarOf(body));
+
+            // Long enough for the streets to have another car appear in its stead
+            streets.Run(2f);
+            Assert.Equal(cars, streets.Cars.All.Count);
+
+            TakeBack(streets, placement);
+            Assert.NotNull(streets.Cars.CarOf(body));
+            Assert.Equal(cars, streets.Cars.All.Count);
+
+            streets.Run(0.5f);
+        }
+    }
+
+    /// <summary>
+    /// The car in a photograph drives off when the photograph is put down. Taken back, the car
+    /// is in the picture again, not on the street; and put down a second time, it drives off
+    /// once more with the speed the picture caught it at.
+    /// </summary>
+    [Fact]
+    public void TheCarOfAPhotographTakenBackIsInThePictureAgain()
+    {
+        (Streets streets, Car car, Vector3 heading) = OpenRoad();
+        using Streets closing = streets;
+
+        CameraPose from = Behind(car, 12f);
+        Photo photo = Take(streets, from, near: 0.3f, depth: 22f);
+        VoxelBody body = photo.Copies[car.Body];
+        BodySnapshot pictured = BodySnapshot.Of(body);
+        float speed = car.Velocity.Length();
+
+        Photograph.Placement placement = Place(streets, photo, Moved(from, heading * 30f));
+        Assert.NotNull(streets.Cars.CarOf(body));
+
+        streets.Run(3f);
+        Assert.True(Vector3.Distance(body.Position, pictured.Position + heading * 30f) > 8f);
+
+        TakeBack(streets, placement);
+
+        Assert.Null(streets.Cars.CarOf(body));
+        Assert.DoesNotContain(body, streets.Standing);
+        Assert.Equal(pictured.Position, body.Position);
+        Assert.Equal(pictured.Orientation, body.Orientation);
+        Assert.DoesNotContain(streets.Cars.All, one => one.Body == body);
+
+        Place(streets, photo, Moved(from, heading * 31f));
+
+        Car copy = streets.Cars.CarOf(body)!;
+        Assert.True(Vector3.Distance(body.Position, pictured.Position + heading * 31f) < 0.001f);
+        Assert.True(Vector3.Distance(copy.Velocity, heading * speed) < 0.01f);
+    }
+
+    /// <summary>
+    /// Moving a photograph that lies in the world is taking it back and putting it down a block
+    /// over. Afterwards the world is the one in which it was put there in the first place: the
+    /// first try has left no trace.
+    /// </summary>
+    [Fact]
+    public void APhotographPutDownAgainABlockOverLeavesNoTraceOfTheFirstTry()
+    {
+        WorldSnapshot Put(bool twice)
+        {
+            (Streets streets, Car car, Vector3 heading) = OpenRoad();
+            using Streets closing = streets;
+
+            CameraPose from = Behind(car, 12f);
+            Photo photo = Take(streets, from, near: 0.3f, depth: 22f);
+
+            var right = new Vector3(-heading.Z, 0f, heading.X);
+            CameraPose to = CameraPose.FromLook(from.Position + heading * 30f + Vector3.UnitY * 1.3f, heading + right * 0.45f - Vector3.UnitY * 0.3f, Vector3.UnitY);
+
+            if (twice) TakeBack(streets, Place(streets, photo, to));
+            Place(streets, photo, Moved(to, right + Vector3.UnitY));
+
+            return WorldSnapshot.Of(streets.World);
+        }
+
+        WorldSnapshot once = Put(twice: false);
+
+        (Streets streets, _, _) = OpenRoad();
+        using Streets untouched = streets;
+        Assert.True(once.Differing(streets.World) > 0, "the photograph cut nothing away: this test would test nothing");
+
+        // The same world, but for the detour: compared through a world that holds the second state
+        WorldSnapshot detour = Put(twice: true);
+        Assert.Equal(once.Chunks.Count(), detour.Chunks.Count());
+        Assert.True(Same(once, detour));
+    }
+
+    private static bool Same(WorldSnapshot one, WorldSnapshot other) => one.SameAs(other);
+
+    [Fact]
+    public void PiecesStoodByHandCannotBeTakenBack()
+    {
+        var placement = new Photograph.Placement(Quaternion.Identity, new List<VoxelBody>(), new List<VoxelBody>());
+
+        Assert.Throws<InvalidOperationException>(placement.TakeBack);
     }
 }

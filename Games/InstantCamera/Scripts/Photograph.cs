@@ -18,14 +18,8 @@ namespace Games.InstantCamera;
 /// depth. It develops like instant film while the pieces are meshed in the background, which is
 /// also why putting it down costs no meshing.
 /// </summary>
-internal sealed class Photograph : IDisposable
+internal sealed partial class Photograph : IDisposable
 {
-    /// <summary>
-    /// What putting a photograph down did: the turn it gave its pieces, the pieces themselves,
-    /// now standing in the world, and the bodies that were in its way and lost something to it
-    /// </summary>
-    public readonly record struct Placement(Quaternion Rotation, IReadOnlyList<VoxelBody> Pieces, IReadOnlyList<VoxelBody> Cut);
-
     /// <summary>Metres from the eye at which the photograph starts, so the frame never cuts through the head</summary>
     public const float Near = 0.3f;
 
@@ -44,6 +38,7 @@ internal sealed class Photograph : IDisposable
     private readonly VoxelTerrainScene _scene;
     private readonly List<VoxelBody> _pieces;
     private readonly RenderTexture2D _picture;
+    private bool _prepared;
     private bool _rendered;
     private bool _placed;
     private float _developed;
@@ -124,10 +119,14 @@ internal sealed class Photograph : IDisposable
     /// </summary>
     public void Develop(float dt)
     {
-        if (!_rendered)
+        if (!_prepared)
         {
             if (!_scene.PrepareBodies(_pieces)) return;
+            _prepared = true;
+        }
 
+        if (!_rendered)
+        {
             _scene.RenderBodies(_picture, PictureCamera(), _pieces);
             _rendered = true;
         }
@@ -149,38 +148,31 @@ internal sealed class Photograph : IDisposable
     /// Puts the photograph down as seen from <paramref name="target"/>: whatever stood inside the
     /// frame there is cut away, and the pieces take its place exactly as they were seen.
     /// </summary>
-    public Placement Place(CameraPose target)
+    public Placement Place(IBodyHost host, CameraPose target)
     {
-        FrustumVolume volume = FrustumVolume.FromPose(target, TanHalf, TanHalf, Near, Depth);
-        var cut = new List<VoxelBody>();
-
-        _scene.World.CarveInside(volume, PreciseReach);
-        foreach (VoxelBody body in _scene.Bodies.ToList())
-        {
-            if (body.CarveInside(volume, PreciseReach) == 0) continue;
-
-            cut.Add(body);
-            if (body.IsEmpty) _scene.RemoveBody(body);
-        }
-
-        // The meshes are in each piece's own frame, so moving a piece leaves them valid
-        (Quaternion rotation, Vector3 translation) = CameraPose.Between(Pose, target);
-        foreach (VoxelBody piece in _pieces)
-        {
-            piece.Position = Vector3.Transform(piece.Position, rotation) + translation;
-            piece.Orientation = Quaternion.Normalize(rotation * piece.Orientation);
-            _scene.AddBody(piece);
-        }
-
         _placed = true;
-        return new Placement(rotation, _pieces, cut);
+        return Placement.Put(host, _pieces, Pose, target, TanHalf, Near, Depth, PreciseReach);
+    }
+
+    /// <summary>
+    /// Takes the photograph back from where <paramref name="placement"/> put it: the place is
+    /// what it was, and the photograph is in the hand again, to be put down somewhere else
+    /// </summary>
+    public void TakeBack(Placement placement)
+    {
+        placement.TakeBack();
+        _placed = false;
+
+        // A piece that was let go of while it stood in the world is meshed again before the
+        // photograph can be put down once more; as a rule there is none, and it is ready at once
+        _prepared = false;
     }
 
     /// <summary>
     /// The pieces are meshed and the picture shows them: only now can the photograph be put down
     /// without waiting for the meshing in the middle of a frame
     /// </summary>
-    public bool Ready => _rendered;
+    public bool Ready => _prepared && _rendered;
 
     /// <summary>The picture, rendered from the pieces; a render texture, so stored bottom row first</summary>
     public Texture2D Picture => _picture.Texture;

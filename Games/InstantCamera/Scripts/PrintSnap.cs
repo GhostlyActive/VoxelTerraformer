@@ -68,6 +68,40 @@ internal static class PrintSnap
         return held;
     }
 
+    /// <summary>
+    /// The grid's three axes as a viewer sees them: the one nearest to their right, of the other
+    /// two the one nearest to their up, and the third pointing away from them. Whichever way
+    /// they look, these are three different axes, so that a print can be moved block by block
+    /// in every direction.
+    /// </summary>
+    public static (Vector3 Right, Vector3 Up, Vector3 Away) AxesSeenBy(CameraPose viewer)
+    {
+        int right = Largest(viewer.Right, not: -1);
+        int up = Largest(viewer.Up, not: right);
+        int away = 3 - right - up;
+
+        return (Unit(right, viewer.Right), Unit(up, viewer.Up), Unit(away, viewer.Forward));
+
+        static int Largest(Vector3 direction, int not)
+        {
+            int best = -1;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                if (axis == not) continue;
+                if (best < 0 || MathF.Abs(direction[axis]) > MathF.Abs(direction[best])) best = axis;
+            }
+
+            return best;
+        }
+
+        static Vector3 Unit(int axis, Vector3 along)
+        {
+            Vector3 unit = Vector3.Zero;
+            unit[axis] = along[axis] < 0f ? -1f : 1f;
+            return unit;
+        }
+    }
+
     /// <summary>The turn by right angles nearest to a turn: the one that takes each axis to the axis it ends up closest to</summary>
     private static Quaternion NearestSquare(Quaternion turn)
     {

@@ -9,9 +9,9 @@ namespace Games.InstantCamera;
 /// and the moves between them. Raising the camera ends in the viewfinder; raising the print ends
 /// with it exactly over the part of the view it would replace. Whichever is raised, the other
 /// gets out of its way. This class only animates and draws; when to shoot or put a print down is
-/// the game's call.
+/// the game's call, and the prints are the game's to keep and to release.
 /// </summary>
-internal sealed class Hands : IDisposable
+internal sealed class Hands
 {
     private const float CameraSeconds = 0.3f;
     private const float PrintSeconds = 0.28f;
@@ -61,11 +61,7 @@ internal sealed class Hands : IDisposable
         if (_fading != null)
         {
             _fade -= dt / FadeSeconds;
-            if (_fade <= 0f)
-            {
-                _fading.Dispose();
-                _fading = null;
-            }
+            if (_fade <= 0f) _fading = null;
         }
 
         float walking = grounded ? Math.Clamp(walkSpeed / 7f, 0f, 1.3f) : 0f;
@@ -77,21 +73,33 @@ internal sealed class Hands : IDisposable
     public void Shot()
     {
         _flash = 1f;
+        Changed();
+    }
+
+    /// <summary>Another print is in the left hand: it comes up from below, as a fresh one does</summary>
+    public void Changed()
+    {
         _arrive = 0f;
         _printUp = 0f;
     }
 
     /// <summary>
     /// The raised print was put down: it stays where it was held and dissolves into the world
-    /// that now matches it. From here on it is this class's to release when it is gone.
+    /// that now matches it
     /// </summary>
     public void Placed(Photograph print, Quaternion held)
     {
-        _fading?.Dispose();
         _fading = print;
         _fadingHeld = held;
         _fade = 1f;
         _printUp = 0f;
+    }
+
+    /// <summary>A print that was put down is in the hand again: it no longer dissolves where it was held</summary>
+    public void Returned(Photograph print)
+    {
+        if (_fading == print) _fading = null;
+        Changed();
     }
 
     /// <summary>
@@ -199,6 +207,4 @@ internal sealed class Hands : IDisposable
     private static float Ease(float t) => t * t * (3f - 2f * t);
 
     private static float SmoothStep(float from, float to, float value) => Ease(Math.Clamp((value - from) / (to - from), 0f, 1f));
-
-    public void Dispose() => _fading?.Dispose();
 }
