@@ -133,6 +133,19 @@ internal static class CityGrid
         return new StreetSpot(false, 0, 0, false, runsNorthSouth);
     }
 
+    /// <summary>Does a street running this way take up the coordinate across it, road or sidewalk?</summary>
+    public static bool InStreet(int coordinate, bool runsNorthSouth) => Across(coordinate, runsNorthSouth).Inside;
+
+    /// <summary>Is the coordinate on the last row of such a street's sidewalk, the one along the lots?</summary>
+    public static bool OnKerbsideRow(int coordinate, bool runsNorthSouth)
+    {
+        StreetSpot spot = Across(coordinate, runsNorthSouth);
+        return spot.Inside && spot.Distance == HalfWidth(runsNorthSouth, spot.Index) - 1;
+    }
+
+    private static StreetSpot Across(int coordinate, bool runsNorthSouth)
+        => runsNorthSouth ? Across(coordinate, PitchX, OffsetX, true) : Across(coordinate, PitchZ, OffsetZ, false);
+
     public static int FloorDiv(int value, int divisor)
         => value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
 

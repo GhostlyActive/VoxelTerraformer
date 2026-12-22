@@ -56,6 +56,22 @@ internal static class CityTerrain
         return MathF.Max(westCoast - x, z - southCoast);
     }
 
+    /// <summary>The first row of water at the southern shore, for a line running north to south</summary>
+    public static int SouthShore(int x)
+    {
+        int z = 800;
+        while (SeaDistance(x + 0.5f, z + 0.5f) <= 0f) z++;
+        return z;
+    }
+
+    /// <summary>The first row of water at the western shore, for a line running east to west</summary>
+    public static int WestShore(int z)
+    {
+        int x = -900;
+        while (SeaDistance(x + 0.5f, z + 0.5f) <= 0f) x--;
+        return x;
+    }
+
     /// <summary>Height of mountains and hills above the basin in metres; 0 on the plain</summary>
     public static float Relief(float x, float z) => MathF.Max(Range(x, z), Hills(x, z));
 

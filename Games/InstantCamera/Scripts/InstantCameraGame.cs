@@ -5,6 +5,7 @@ using VoxelEngine.Config;
 using VoxelEngine.Core;
 using VoxelEngine.Input;
 using VoxelEngine.MathTools;
+using VoxelEngine.Rendering;
 using VoxelEngine.Scenes;
 using VoxelEngine.UI;
 using VoxelEngine.World;
@@ -55,6 +56,12 @@ public sealed class InstantCameraGame : Game
     /// <summary>A low afternoon sun from the south-west: warm light on the city and the mountains behind it</summary>
     private const float SunAngle = 130f;
 
+    /// <summary>Where N turns the sun to for the night: well under the horizon, with the moon high</summary>
+    private const float NightSunAngle = 250f;
+
+    /// <summary>Degrees a second the sun travels while N turns day into night or back</summary>
+    private const float SunTurnSpeed = 60f;
+
     private const string SettingsKey = "InstantCamera/City";
 
     /// <summary>
@@ -74,6 +81,9 @@ public sealed class InstantCameraGame : Game
     private IBodyHost _host = null!;
     private Cars _cars = null!;
     private Driving _driving = null!;
+    private FerrisWheel _wheel = null!;
+    private NightLights _night = null!;
+    private float? _sunTarget;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
 
@@ -155,7 +165,7 @@ public sealed class InstantCameraGame : Game
         "R: take back the print just put down, or put back what the last photograph cut out",
         "1 to 5, or Tab: which of the prints in the pocket is in the hand",
         "E next to a car: get in. WASD drive, Space is the handbrake, C looks from behind or from the roof, E gets out",
-        "T: off to another random place in the city",
+        "T: off to another random place in the city | N: night, and day again",
         "V: voxel mode | G: godmode | M: tuning | F3: debug",
         "K: record to the desktop | ESC settings: video size, in-game text",
     };
@@ -195,6 +205,8 @@ public sealed class InstantCameraGame : Game
         _cars.Crashed += OnCrash;
         _cars.BrokeOff += OnBrokeOff;
         _driving = new Driving(_scene, _cars);
+        _wheel = new FerrisWheel(_host, _city.Landmark<Pier>().Hub, _city.Materials);
+        _night = new NightLights(_scene.World, _city.Materials.Lamp, _city.Landmarks.Select(landmark => landmark.Floodlight).OfType<PointLight>().ToList());
 
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
         // jumping at every one. A whole block still takes a jump.
@@ -202,7 +214,7 @@ public sealed class InstantCameraGame : Game
 
         // The sun's direction exists only after its first update, and the view is chosen with the sun at the player's back
         _scene.DayNight.Update(0f);
-        FaceOpenView();
+        Face(start);
         _lastPosition = _scene.Player.Position;
         _greeting = $"{start.Place} | T takes you somewhere else";
 
@@ -293,6 +305,7 @@ public sealed class InstantCameraGame : Game
             if (Raylib.IsKeyPressed(KeyboardKey.V)) _scene.CycleMode();
             if (Raylib.IsKeyPressed(KeyboardKey.G) && !_driving.AtTheWheel) ToggleGodmode();
             if (Raylib.IsKeyPressed(KeyboardKey.T)) Travel();
+            if (Raylib.IsKeyPressed(KeyboardKey.N)) TurnDayAndNight();
 
             if (Raylib.IsKeyPressed(KeyboardKey.F))
             {
@@ -363,6 +376,16 @@ public sealed class InstantCameraGame : Game
             }
         }
 
+        TurnTheSun(dt);
+
+        // The big wheel takes whoever stands in a gondola round with it, before the scene moves them on the floor they stand on
+        Vector3 carried = _wheel.Update(dt, _scene.Player.Position);
+        if (!_scene.Godmode && !_driving.AtTheWheel)
+        {
+            _lastPosition += carried - _scene.Player.Position;
+            _scene.Player.Position = carried;
+        }
+
         // At the wheel the car carries the player: their eye is put where it belongs before the scene builds the view from it
         if (!_driving.Update(dt, playing, framing: _aiming || _printRaised)) Context.ShowStatus("The car is gone from under you");
 
@@ -375,6 +398,8 @@ public sealed class InstantCameraGame : Game
 
         bool onFoot = _scene.Player.IsGrounded && !_scene.Godmode && !_driving.AtTheWheel;
         _hands.Update(dt, _aiming, _printRaised, onFoot && dt > 0f ? walked / dt : 0f, onFoot);
+
+        _night.Update(_scene.SteadyLights, position, TerrainShader.NightGlowAt(_scene.DayNight.Daylight01), Headlights());
 
         // Before the photograph, so it takes the cars where this frame shows them
         Camera3D view = _scene.Camera;
@@ -398,6 +423,42 @@ public sealed class InstantCameraGame : Game
 
         // Every print in the pocket develops, not only the one in the hand
         foreach (Photograph print in _prints) print.Develop(dt);
+    }
+
+    /// <summary>N: from day into night, or on through the rest of the night into the next day</summary>
+    private void TurnDayAndNight()
+    {
+        bool day = _scene.DayNight.Daylight01 > 0.5f;
+        _sunTarget = day ? NightSunAngle : SunAngle;
+        Context.ShowStatus(day ? "Night falls: the windows and the lamps come on" : "Day breaks");
+    }
+
+    /// <summary>The sun only ever goes forward: down in the west for the night, and up in the east again for the day</summary>
+    private void TurnTheSun(float dt)
+    {
+        if (_sunTarget is not { } target) return;
+
+        DayNightCycle sky = _scene.DayNight;
+        float left = (target - sky.SunAngleDegrees + 360f) % 360f;
+        float step = SunTurnSpeed * dt;
+
+        if (left <= step)
+        {
+            sky.SunAngleDegrees = target;
+            _sunTarget = null;
+        }
+        else
+        {
+            sky.SunAngleDegrees += step;
+        }
+    }
+
+    /// <summary>Where the lights of the car the player drives fall: on the road a few metres ahead of it</summary>
+    private Vector3? Headlights()
+    {
+        if (_cars.Driven is not { } car) return null;
+
+        return car.Body.Position + car.Body.DirectionToWorld(Vector3.UnitX) * 7f + Vector3.UnitY * 1.2f;
     }
 
     /// <summary>E: into the car the player looks at or stands next to, or out of the one they are driving</summary>
@@ -736,9 +797,16 @@ public sealed class InstantCameraGame : Game
         _scene.Player.Teleport(start.Feet);
         _scene.Meshes.BuildAllNow(start.Feet);
 
-        FaceOpenView();
+        Face(start);
         _lastPosition = start.Feet;
         Context.ShowStatus(start.Place);
+    }
+
+    /// <summary>At a landmark the player looks at it, or from it at what it is there for; anywhere else, down the longest open view</summary>
+    private void Face(CityStart start)
+    {
+        if (start.LookAt is { } sight) _scene.Player.PointAt(sight);
+        else FaceOpenView();
     }
 
     /// <summary>
@@ -802,16 +870,21 @@ public sealed class InstantCameraGame : Game
 
     public override void DrawHud()
     {
-        Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, Color.Black);
-        Hud.Text($"Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping | X {(_cutting ? "cutting out" : "copying")}", 10, 65, 20, Color.Black);
+        // Black on the day's sky, and on the night's something that can be read
+        bool dark = _scene.DayNight.Daylight01 < 0.45f;
+        Color ink = dark ? Color.RayWhite : Color.Black;
+        Color aside = dark ? Color.SkyBlue : Color.DarkBlue;
+
+        Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, ink);
+        Hud.Text($"Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping | X {(_cutting ? "cutting out" : "copying")}", 10, 65, 20, ink);
         Hud.Text(_driving.AtTheWheel
-            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | V mode | K record | M tuning"
-            : "E get into a car | T somewhere else | V mode | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, Color.Black);
+            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | N night | V mode | K record | M tuning"
+            : "E get into a car | T somewhere else | N night | V mode | G godmode | Space jetpack | K record | F3 | M tuning | ESC", 10, 90, 20, ink);
 
         if (Context.DebugOverlay)
         {
-            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {KeptBytes / (1024f * 1024f):0.0} MB", 10, 115, 20, Color.DarkBlue);
-            Hud.Text($"Cars {_cars.Report}", 10, 140, 20, Color.DarkBlue);
+            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {KeptBytes / (1024f * 1024f):0.0} MB", 10, 115, 20, aside);
+            Hud.Text($"Cars {_cars.Report}", 10, 140, 20, aside);
         }
 
         if (_driving.AtTheWheel) DrawSpeed();

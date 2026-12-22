@@ -8,6 +8,9 @@ internal enum BlockKind : byte
     Towers,
     Park,
     Garden,
+
+    /// <summary>Set aside for something that stands there by itself: the film studio, the stadium, the river</summary>
+    Sight,
 }
 
 /// <summary>
@@ -42,6 +45,18 @@ internal static class CityPlan
     public const int GardenBlockX = -4;
     public const int GardenBlockZ = 0;
 
+    /// <summary>The block of the film studio, at the foot of the mountains north of downtown</summary>
+    public const int StudioBlockX = 2;
+    public const int StudioBlockZ = -3;
+
+    /// <summary>The block of the stadium, south of the Westside</summary>
+    public const int StadiumBlockX = -6;
+    public const int StadiumBlockZ = 2;
+
+    /// <summary>The column of blocks the river runs down, east of downtown, and the block it starts in</summary>
+    public const int RiverBlockX = 4;
+    public const int RiverHeadBlockZ = -3;
+
     private const float DowntownRadius = 300f;
     private const float WestsideRadius = 180f;
     private const float ParkShare = 0.07f;
@@ -49,6 +64,9 @@ internal static class CityPlan
     public static BlockKind KindOf(in CityBlock block)
     {
         if (block.X == GardenBlockX && block.Z == GardenBlockZ) return BlockKind.Garden;
+        if (block.X == StudioBlockX && block.Z == StudioBlockZ) return BlockKind.Sight;
+        if (block.X == StadiumBlockX && block.Z == StadiumBlockZ) return BlockKind.Sight;
+        if (block.X == RiverBlockX && block.Z >= RiverHeadBlockZ) return BlockKind.Sight;
         if (Towerness(block.Centre) > 0f) return BlockKind.Towers;
 
         return CityHash.Unit(CityHash.Mix(block.X, block.Z, 17), 0) < ParkShare ? BlockKind.Park : BlockKind.Houses;

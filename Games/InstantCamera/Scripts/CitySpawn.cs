@@ -50,9 +50,18 @@ internal static class CitySpawn
         new(Area.Peak, 0.03f, MountainCentre, 800f, "On a snowy peak"),
     };
 
+    /// <summary>Of all games, the share that starts at one of the landmarks rather than somewhere in a kind of place</summary>
+    private const float AtALandmark = 0.3f;
+
     /// <summary>A random place to start, and what part of the city it is in</summary>
     public static CityStart Pick(CityGenerator city, Random random)
     {
+        if (random.NextSingle() < AtALandmark)
+        {
+            List<CityStart> sights = city.Landmarks.Select(landmark => landmark.Start).OfType<CityStart>().ToList();
+            if (sights.Count > 0) return sights[random.Next(sights.Count)];
+        }
+
         Wish wish = Roll(random);
         CityStart? fallback = null;
 

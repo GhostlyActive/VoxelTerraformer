@@ -33,7 +33,11 @@ internal enum Ground : byte
 internal readonly record struct Spot(Ground Ground, int Y, LandSample Land);
 
 /// <summary>A place to start the game: where the feet go, and what part of the city that is</summary>
-public readonly record struct CityStart(Vector3 Feet, string Place);
+public readonly record struct CityStart(Vector3 Feet, string Place)
+{
+    /// <summary>What the player looks at when they arrive; null where the longest open view will do</summary>
+    public Vector3? LookAt { get; init; }
+}
 
 /// <summary>
 /// A city to photograph, loosely after Los Angeles: a grid of long blocks on a flat basin, towers
@@ -49,8 +53,12 @@ public sealed class CityGenerator : ITerrainGenerator
 
     private readonly CityMaterials _materials;
     private readonly SculptureGarden _garden;
+    private readonly Landmark[] _landmarks;
 
     internal CityMaterials Materials => _materials;
+
+    /// <summary>What stands at fixed places in the world, on top of what the land and the street grid make</summary>
+    internal IReadOnlyList<Landmark> Landmarks => _landmarks;
 
     public CityGenerator()
     {
@@ -58,7 +66,28 @@ public sealed class CityGenerator : ITerrainGenerator
 
         CityBlock gardenBlock = CityGrid.Block(CityPlan.GardenBlockX, CityPlan.GardenBlockZ);
         _garden = new SculptureGarden(_materials.Gallery, gardenBlock.Centre, CityTerrain.CityLevel);
+
+        var landmarks = new List<Landmark>
+        {
+            new HillsideSign(_materials),
+            new Observatory(_materials),
+            new Pier(_materials),
+            new FilmStudio(_materials),
+            new Stadium(_materials),
+            new Harbour(_materials),
+            new River(_materials),
+        };
+
+        // The small things last, and only where none of the big ones stands
+        Landmark[] big = landmarks.ToArray();
+        landmarks.AddRange(LifeguardTower.Along(_materials, (x, z) => big.Any(landmark => landmark.Covers(x, z))));
+        landmarks.AddRange(OilPump.OfTheField(_materials));
+
+        _landmarks = landmarks.ToArray();
     }
+
+    /// <summary>The one landmark of a kind, for whoever has to hang something on it</summary>
+    internal T Landmark<T>() where T : Landmark => _landmarks.OfType<T>().Single();
 
     public void Generate(ChunkCoord coord, byte[] blocks, int worldHeight)
     {
@@ -80,6 +109,9 @@ public sealed class CityGenerator : ITerrainGenerator
             CityPlants.Stamp(plant, coord, blocks, worldHeight, _materials);
 
         _garden.Stamp(coord, blocks, worldHeight);
+
+        foreach (Landmark landmark in _landmarks)
+            landmark.Stamp(coord, blocks, worldHeight);
     }
 
     /// <inheritdoc cref="CitySpawn.Pick"/>
@@ -121,7 +153,14 @@ public sealed class CityGenerator : ITerrainGenerator
         Pavement pavement = CityGrid.PavementAt(x, z);
         if (pavement != Pavement.None)
         {
-            column.Set(ground - 1, PavementBlock(pavement));
+            column.Set(ground - 1, pavement == Pavement.Sidewalk && WalkOfStars.At(x, z, materials) is { } star ? star : PavementBlock(pavement));
+
+            if (pavement == Pavement.Sidewalk && StreetLamps.At(x, z))
+            {
+                column.Fill(ground, ground + StreetLamps.PostHeight, materials.Steel);
+                column.Set(ground + StreetLamps.PostHeight, materials.Lamp);
+            }
+
             return;
         }
 
@@ -134,6 +173,10 @@ public sealed class CityGenerator : ITerrainGenerator
                 if (TowerAt(block, x, z, plain) is { } tower) tower.Fill(x, z, column, materials);
                 break;
             }
+
+            case BlockKind.Sight:
+                column.Set(ground - 1, materials.Concrete);
+                break;
 
             case BlockKind.Houses:
             {
@@ -219,6 +262,10 @@ public sealed class CityGenerator : ITerrainGenerator
     {
         LandSample land = CityTerrain.Sample(x, z);
 
+        foreach (Landmark landmark in _landmarks)
+            if (landmark.Covers(x, z))
+                return new Spot(Ground.Built, land.Ground, land);
+
         if (land.IsSea) return new Spot(Ground.Sea, CityTerrain.SeaLevel, land);
         if (land.IsBeach) return new Spot(Ground.Beach, land.Ground, land);
         if (!land.IsPlain) return new Spot(Ground.Wild, land.Ground, land);
@@ -226,7 +273,7 @@ public sealed class CityGenerator : ITerrainGenerator
         int ground = CityTerrain.CityLevel;
 
         Pavement pavement = CityGrid.PavementAt(x, z);
-        if (pavement == Pavement.Sidewalk) return new Spot(Ground.Sidewalk, ground, land);
+        if (pavement == Pavement.Sidewalk) return new Spot(StreetLamps.At(x, z) ? Ground.Built : Ground.Sidewalk, ground, land);
         if (pavement != Pavement.None) return new Spot(Ground.Road, ground, land);
 
         CityBlock block = CityGrid.BlockAt(x, z);
@@ -234,6 +281,9 @@ public sealed class CityGenerator : ITerrainGenerator
         {
             case BlockKind.Towers:
                 return new Spot(TowerAt(block, x, z, null) is { } tower && tower.Covers(x, z) ? Ground.Built : Ground.Plaza, ground, land);
+
+            case BlockKind.Sight:
+                return new Spot(Ground.Plaza, ground, land);
 
             case BlockKind.Houses:
             {

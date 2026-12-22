@@ -46,6 +46,32 @@ internal sealed class CityMaterials
     public required byte Needles { get; init; }
     public required byte Shrub { get; init; }
 
+    /// <summary>The white of the letters on the hill</summary>
+    public required byte SignWhite { get; init; }
+
+    /// <summary>Dark steel: scaffolds, masts, the legs of a water tower</summary>
+    public required byte Steel { get; init; }
+
+    /// <summary>The weathered copper of the observatory's domes</summary>
+    public required byte Copper { get; init; }
+
+    /// <summary>The planks of the pier, and the darker wood of its piles and rails</summary>
+    public required byte Planks { get; init; }
+    public required byte PlanksDark { get; init; }
+
+    /// <summary>The glass of a lamp</summary>
+    public required byte Lamp { get; init; }
+
+    /// <summary>Iron left out in the salt air</summary>
+    public required byte Rust { get; init; }
+
+    /// <summary>The seats of the stadium, by section</summary>
+    public required byte[] Seats { get; init; }
+
+    /// <summary>The dark sidewalk of the boulevard through downtown, and the pink of the stars set into it</summary>
+    public required byte Terrazzo { get; init; }
+    public required byte Star { get; init; }
+
     /// <summary>The sculptures in the park, the exhibits of the gallery this world grew out of</summary>
     public required GalleryMaterials Gallery { get; init; }
 
@@ -60,9 +86,9 @@ internal sealed class CityMaterials
         Soil = Block("city.soil", 120, 94, 68),
         Sand = Block("city.sand", 226, 208, 160),
         Sea = Block("city.sea", 44, 96, 152),
-        Pool = Block("city.pool", 78, 190, 226),
+        Pool = Block("city.pool", 78, 190, 226, NightLight.Glow),
 
-        Window = Block("city.window", 54, 68, 84),
+        Window = Block("city.window", 54, 68, 84, NightLight.Windows(0.42f)),
         Door = Block("city.door", 104, 70, 46),
         Roof = Block("city.roof", 152, 150, 146),
         Tiles = Block("city.tiles", 188, 88, 58),
@@ -99,10 +125,10 @@ internal sealed class CityMaterials
 
         TowerGlass = new[]
         {
-            Block("city.glass.blue", 82, 118, 150),
-            Block("city.glass.green", 86, 132, 124),
-            Block("city.glass.gold", 178, 152, 100),
-            Block("city.glass.dark", 46, 58, 72),
+            Block("city.glass.blue", 82, 118, 150, NightLight.Windows(GlassLit)),
+            Block("city.glass.green", 86, 132, 124, NightLight.Windows(GlassLit)),
+            Block("city.glass.gold", 178, 152, 100, NightLight.Windows(GlassLit)),
+            Block("city.glass.dark", 46, 58, 72, NightLight.Windows(GlassLit)),
         },
 
         TowerFrame = new[]
@@ -129,6 +155,25 @@ internal sealed class CityMaterials
         Needles = Block("city.needles", 38, 88, 58),
         Shrub = Block("city.shrub", 112, 126, 74),
 
+        SignWhite = Block("city.sign", 246, 246, 240),
+        Steel = Block("city.steel", 74, 78, 84),
+        Copper = Block("city.copper", 78, 124, 112),
+
+        Planks = Block("city.planks", 176, 142, 100),
+        PlanksDark = Block("city.planks.dark", 112, 84, 60),
+        Lamp = Block("city.lamp", 255, 238, 176, NightLight.Glow),
+        Rust = Block("city.rust", 150, 84, 52),
+
+        Seats = new[]
+        {
+            Block("city.seat.red", 186, 52, 48),
+            Block("city.seat.gold", 232, 186, 60),
+            Block("city.seat.blue", 44, 84, 160),
+        },
+
+        Terrazzo = Block("city.terrazzo", 104, 100, 110),
+        Star = Block("city.star", 232, 132, 156),
+
         Gallery = new GalleryMaterials(
             Plinth: BlockRegistry.Register("gallery.plinth", new Color(158, 154, 146, 255)),
             Marble: BlockRegistry.Register("gallery.marble", new Color(236, 232, 222, 255)),
@@ -138,6 +183,9 @@ internal sealed class CityMaterials
             Leaves: BlockRegistry.Register("gallery.leaves", new Color(72, 138, 62, 255))),
     };
 
-    private static byte Block(string name, byte red, byte green, byte blue)
-        => BlockRegistry.Register(name, new Color(red, green, blue, (byte)255));
+    /// <summary>Of a tower's glass, the share that is lit after dark: less than of single windows, or a wall of it would be one lamp</summary>
+    private const float GlassLit = 0.2f;
+
+    private static byte Block(string name, byte red, byte green, byte blue, NightLight night = default)
+        => BlockRegistry.Register(name, new Color(red, green, blue, (byte)255), night: night);
 }
