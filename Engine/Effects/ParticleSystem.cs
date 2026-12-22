@@ -74,6 +74,23 @@ public sealed class ParticleSystem
         }
     }
 
+    /// <summary>
+    /// One piece of debris in the colour of what it broke off: thrown with a velocity of its
+    /// own, it falls, bounces off the ground and lies a moment before it is gone
+    /// </summary>
+    public void SpawnDebris(Vector3 origin, Vector3 velocity, Color albedo, float size)
+    {
+        Spawn(new Particle
+        {
+            Position = origin,
+            Velocity = velocity,
+            MaxLife = RandomRange(1.2f, 2.6f),
+            Size = size * RandomRange(0.75f, 1.1f),
+            Color = Tint(albedo),
+            GravityScale = 1f,
+        });
+    }
+
     /// <summary>A flat ring of sparks racing outwards and fading, weightless: the start of the mode-switch wave</summary>
     public void SpawnRing(Vector3 center, Color color, int count = 48, float speed = 7f)
     {

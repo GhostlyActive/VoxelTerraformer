@@ -495,6 +495,55 @@ public class JetpackTests
         Assert.True(player.IsGrounded, $"the player came down to {player.Position.Y:0.0} instead of the ground at {Ground}");
     }
 
+    private static Vector3 Looking(PlayerController player)
+    {
+        Raylib_cs.Camera3D camera = player.CameraOnly();
+        return Vector3.Normalize(camera.Target - camera.Position);
+    }
+
+    /// <summary>
+    /// At the wheel of a car the player is carried: they are where they were put, whatever
+    /// keys they hold and with nothing under them, and only the mouse does anything, which
+    /// turns their head. Getting up, they are a walker again and fall to the ground.
+    /// </summary>
+    [Fact]
+    public void ASeatedPlayerLooksAroundButStaysWhereTheyWerePut()
+    {
+        (VoxelWorld world, PlayerController player) = Standing(jetpack: true);
+        Fly(world, player, 1.5f, hold: true);
+
+        var seat = new Vector3(16f, Ground + 9f, 16f);
+        player.Seated = true;
+        player.Teleport(seat);
+
+        Vector3 before = Looking(player);
+        var keys = new PlayerInput(Vector2.Zero, new Vector2(1f, 1f), Sprint: true, JumpPressed: true, JumpHeld: true) { Descend = true };
+
+        player.Step(world, keys with { Look = new Vector2(400f, 0f) }, 0.016f);
+        for (float t = 0f; t < 6f; t += 0.016f)
+            player.Step(world, keys, 0.016f);
+
+        Assert.Equal(seat, player.Position);
+        Assert.False(player.JetpackBurning);
+        Assert.Equal(1f, player.Fuel01);
+        Assert.InRange(Vector3.Dot(before, Looking(player)), 0.5f, 0.8f);
+
+        // In free flight too: sitting comes first
+        player.Godmode = true;
+        for (float t = 0f; t < 1f; t += 0.016f)
+            player.Step(world, keys, 0.016f);
+
+        Assert.Equal(seat, player.Position);
+
+        player.Godmode = false;
+        player.Seated = false;
+        for (float t = 0f; t < 6f; t += 0.016f)
+            player.Step(world, PlayerInput.None, 0.016f);
+
+        world.Dispose();
+        Assert.True(player.IsGrounded, $"the player came down to {player.Position.Y:0.0} instead of the ground at {Ground}");
+    }
+
     [Fact]
     public void TheTankEmptiesInTheAirAndRefillsOnTheGround()
     {

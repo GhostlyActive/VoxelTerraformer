@@ -90,6 +90,13 @@ public class PlayerController
     /// </summary>
     public bool Godmode { get; set; }
 
+    /// <summary>
+    /// Carried by something else: at the wheel of a car, on a seat, on a rail. The player still
+    /// looks around, but does not walk, fall or collide; whoever carries them puts them where
+    /// they belong with <see cref="Teleport"/>, as often as that changes.
+    /// </summary>
+    public bool Seated { get; set; }
+
     /// <summary>Fuel left in the tank, 0..1</summary>
     public float Fuel01 => _fuel;
 
@@ -140,6 +147,7 @@ public class PlayerController
     /// <summary>One step of the walking model on explicit input</summary>
     public Camera3D Step(VoxelWorld world, in PlayerInput input, float dt)
     {
+        if (Seated) return StepSeated(input, dt);
         if (Godmode) return StepFlight(input, dt);
 
         UpdateLook(input.Look);
@@ -224,6 +232,28 @@ public class PlayerController
         JetpackBurning = false;
 
         float targetFov = _engine.FieldOfView + (sprinting ? SprintFovBoost : 0f);
+        if (_fov <= 0f) _fov = targetFov;
+        _fov += (targetFov - _fov) * Math.Min(1f, 10f * dt);
+
+        return BuildCamera();
+    }
+
+    /// <summary>
+    /// One step of a player who is carried: the look follows the mouse and nothing else happens.
+    /// Sitting is rest: the tank fills as it does on the ground, and whatever speed the player
+    /// had when they sat down is gone when they get up.
+    /// </summary>
+    private Camera3D StepSeated(in PlayerInput input, float dt)
+    {
+        UpdateLook(input.Look);
+
+        _velocity = Vector3.Zero;
+        _grounded = false;
+        _timeSinceGrounded = CoyoteTime;
+        _fuel = MathF.Min(1f, _fuel + dt / JetpackRefillSeconds);
+        JetpackBurning = false;
+
+        float targetFov = _engine.FieldOfView;
         if (_fov <= 0f) _fov = targetFov;
         _fov += (targetFov - _fov) * Math.Min(1f, 10f * dt);
 
