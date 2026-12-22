@@ -151,14 +151,85 @@ public partial class VoxelWorld
                 : (low, high);
         });
 
-        // One event per column instead of one per block. The neighbours come along because face
-        // culling and ambient occlusion read one block across the border.
+        MeshAgain(touched);
+        return touched.Count > 0;
+    }
+
+    /// <summary>
+    /// One event per column instead of one per block. The neighbours come along because face
+    /// culling and ambient occlusion read one block across the border.
+    /// </summary>
+    private void MeshAgain(Dictionary<ChunkCoord, (int Low, int High)> touched)
+    {
         foreach ((ChunkCoord coord, (int low, int high)) in touched)
             for (int dz = -1; dz <= 1; dz++)
             for (int dx = -1; dx <= 1; dx++)
                 ChunkDirty?.Invoke(new ChunkCoord(coord.X + dx, coord.Z + dz), low, high, MeshReason.Edit);
+    }
 
-        return touched.Count > 0;
+    /// <summary>
+    /// Slabs of the world as they were at one moment: what <see cref="Keep"/> held on to, for
+    /// <see cref="Restore"/> to put back
+    /// </summary>
+    public sealed class KeptSlabs
+    {
+        internal readonly List<(ChunkCoord Coord, Chunk.SlabState State)> Slabs = new();
+        internal int WorldGeneration;
+
+        /// <summary>Bytes of blocks and shapes held here</summary>
+        public long MemoryBytes { get; internal set; }
+    }
+
+    /// <summary>
+    /// Holds on to everything <see cref="CarveInside"/> can change for <paramref name="volume"/>:
+    /// every loaded slab with something solid in it that the volume reaches into, as it is now.
+    /// <see cref="Restore"/> puts them back block for block and shape for shape.
+    /// </summary>
+    public KeptSlabs Keep(FrustumVolume volume)
+    {
+        var kept = new KeptSlabs { WorldGeneration = _worldGeneration };
+
+        ForEachSlabIn(volume, (Chunk chunk, ChunkCoord coord, int slab, ref RowCutter rows) =>
+        {
+            Chunk.SlabState state = chunk.KeepSlab(slab);
+
+            kept.Slabs.Add((coord, state));
+            kept.MemoryBytes += state.Bytes;
+        });
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Puts the slabs <see cref="Keep"/> held on to back as they were, whatever became of them
+    /// since, and has their columns meshed again. A chunk that was unloaded with changes is
+    /// put right where it waits. One that was unloaded without any is left alone: it comes back
+    /// as it was generated, which is what was kept, unless a save taken in between holds it
+    /// changed. After <see cref="LoadWorld"/> nothing happens: that is another world.
+    /// </summary>
+    public void Restore(KeptSlabs kept)
+    {
+        if (kept.WorldGeneration != _worldGeneration) return;
+
+        var touched = new Dictionary<ChunkCoord, (int Low, int High)>();
+
+        foreach ((ChunkCoord coord, Chunk.SlabState state) in kept.Slabs)
+        {
+            bool loaded = _chunks.TryGetValue(coord, out Chunk? chunk);
+            if (!loaded && !_keptModified.TryGetValue(coord, out chunk)) continue;
+
+            chunk!.RestoreSlab(state);
+            if (!loaded) continue;
+
+            int low = state.Slab * Chunk.SlabHeight;
+            int high = low + Chunk.SlabHeight - 1;
+
+            touched[coord] = touched.TryGetValue(coord, out var range)
+                ? (Math.Min(range.Low, low), Math.Max(range.High, high))
+                : (low, high);
+        }
+
+        MeshAgain(touched);
     }
 
     /// <summary>Blocks in a slab of a chunk, which is a cube: as many rows as a chunk is wide</summary>

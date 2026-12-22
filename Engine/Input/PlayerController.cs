@@ -397,6 +397,9 @@ public class PlayerController
         _grounded = true;
     }
 
+    /// <summary>Is the player's box inside solid ground, as it can be after the world changed around them?</summary>
+    public bool IsBuried(VoxelWorld world) => OverlapsWorld(world, Position);
+
     /// <summary>Would the player's box at <paramref name="feet"/> reach into the world or into anything <see cref="ExtraSolid"/> knows?</summary>
     private bool Blocked(VoxelWorld world, Vector3 feet)
         => OverlapsWorld(world, feet) || (ExtraSolid?.Invoke(BoxAt(feet)) ?? false);

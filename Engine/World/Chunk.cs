@@ -242,6 +242,49 @@ public class Chunk
         _uniform[slab] = first;
     }
 
+    /// <summary>
+    /// A slab as it was at one moment: its blocks, or null and the one block it consisted of,
+    /// and the shapes of its blocks by their place in the column
+    /// </summary>
+    internal readonly record struct SlabState(int Slab, byte[]? Blocks, byte Uniform, KeyValuePair<int, byte[]>[] Shapes)
+    {
+        public long Bytes => (Blocks?.Length ?? 0) + (long)Shapes.Length * SubVoxels.CellCount;
+    }
+
+    /// <summary>
+    /// The slab as it is now, to put back with <see cref="RestoreSlab"/>. The blocks are a copy;
+    /// the shapes are the fields themselves, which never change in place.
+    /// </summary>
+    internal SlabState KeepSlab(int slab)
+    {
+        List<KeyValuePair<int, byte[]>>? shapes = null;
+
+        if (_refinements.Count > 0)
+            foreach (KeyValuePair<int, byte[]> shape in _refinements)
+                if (DecodeIndex(shape.Key).Y / SlabHeight == slab)
+                    (shapes ??= new List<KeyValuePair<int, byte[]>>()).Add(shape);
+
+        return new SlabState(slab, (byte[]?)_slabs[slab]?.Clone(), _uniform[slab],
+            shapes?.ToArray() ?? Array.Empty<KeyValuePair<int, byte[]>>());
+    }
+
+    /// <summary>Puts a slab back as <see cref="KeepSlab"/> found it, shapes and all, whatever became of it since</summary>
+    internal void RestoreSlab(in SlabState state)
+    {
+        // A copy again: the slab is carved in place, and what was kept may be put back once more
+        _slabs[state.Slab] = (byte[]?)state.Blocks?.Clone();
+        _uniform[state.Slab] = state.Uniform;
+
+        if (_refinements.Count > 0)
+            foreach (int index in _refinements.Keys.ToArray())
+                if (DecodeIndex(index).Y / SlabHeight == state.Slab) _refinements.Remove(index);
+
+        foreach ((int index, byte[] field) in state.Shapes)
+            _refinements[index] = field;
+
+        Modified = true;
+    }
+
     public bool TryGetRefinement(int x, int y, int z, int worldHeight, out byte[] field)
     {
         field = null!;

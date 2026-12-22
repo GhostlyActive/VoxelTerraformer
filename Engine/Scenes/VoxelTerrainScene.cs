@@ -360,6 +360,12 @@ public sealed class VoxelTerrainScene : IDisposable
     }
 
     /// <summary>
+    /// Take a body out of the world but keep its meshes: it is as ready to be added again as one
+    /// <see cref="PrepareBodies"/> has prepared
+    /// </summary>
+    public void WithdrawBody(VoxelBody body) => _bodies.Remove(body);
+
+    /// <summary>
     /// Mesh bodies that are not in the world yet, on worker threads: call it each frame until it
     /// returns true, and leave the bodies alone until then. <see cref="AddBody"/> then has
     /// nothing left to do.

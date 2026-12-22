@@ -708,6 +708,102 @@ public sealed class VoxelBody
         return changed;
     }
 
+    /// <summary>
+    /// Sub-chunks of a body as they were at one moment: what <see cref="Keep"/> held on to, for
+    /// <see cref="Restore"/> to put back
+    /// </summary>
+    public sealed class KeptParts
+    {
+        internal readonly List<(int Part, byte[]? Blocks, byte Uniform)> Parts = new();
+        internal readonly List<(int Index, byte[] Field)> Shapes = new();
+
+        /// <summary>Bytes of blocks and shapes held here</summary>
+        public long MemoryBytes { get; internal set; }
+    }
+
+    /// <summary>
+    /// Holds on to everything <see cref="CarveInside"/> can change for <paramref name="volume"/>:
+    /// every sub-chunk with something solid in it that the volume reaches into, as it is now.
+    /// Null when it reaches none. <see cref="Restore"/> puts them back voxel for voxel and shape
+    /// for shape.
+    /// </summary>
+    public KeptParts? Keep(FrustumVolume volume)
+    {
+        KeptParts? kept = null;
+        bool shapes = false;
+
+        ForEachPartIn(volume, (int part, int originX, int originY, int originZ, ref RowCutter rows) =>
+        {
+            kept ??= new KeptParts();
+            kept.Parts.Add((part, (byte[]?)_parts[part]?.Clone(), _uniform[part]));
+            kept.MemoryBytes += _parts[part]?.Length ?? 0;
+
+            shapes |= _shaped[part] > 0;
+        });
+
+        if (kept == null || !shapes) return kept;
+
+        var held = new HashSet<int>();
+        foreach ((int part, _, _) in kept.Parts) held.Add(part);
+
+        foreach ((int index, byte[] field) in _refinements)
+        {
+            (int x, int y, int z) = Coordinates(index);
+            if (!held.Contains(PartOf(x, y, z))) continue;
+
+            kept.Shapes.Add((index, field));
+            kept.MemoryBytes += SubVoxels.CellCount;
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Puts the sub-chunks <see cref="Keep"/> held on to back as they were, whatever became of
+    /// them since and wherever the body has moved to, and has them meshed again
+    /// </summary>
+    public void Restore(KeptParts kept)
+    {
+        Changing?.Invoke();
+
+        var held = new HashSet<int>();
+        bool shapes = false;
+
+        foreach ((int part, byte[]? blocks, byte uniform) in kept.Parts)
+        {
+            held.Add(part);
+            shapes |= _shaped[part] > 0;
+
+            if (_parts[part] != null) _allocatedParts--;
+            if (blocks != null) _allocatedParts++;
+
+            // A copy again: the sub-chunk is carved in place, and what was kept may be put back once more
+            _parts[part] = (byte[]?)blocks?.Clone();
+            _uniform[part] = uniform;
+        }
+
+        if (shapes)
+        {
+            foreach (int index in _refinements.Keys.ToArray())
+            {
+                (int x, int y, int z) = Coordinates(index);
+                if (held.Contains(PartOf(x, y, z))) Unshape(x, y, z);
+            }
+        }
+
+        foreach ((int index, byte[] field) in kept.Shapes)
+        {
+            (int x, int y, int z) = Coordinates(index);
+            Shape(x, y, z, field);
+        }
+
+        foreach ((int part, _, _) in kept.Parts)
+        {
+            (int x, int y, int z) = ChunkOrigin(part);
+            MarkDirtyAround(x, y, z, x + ChunkMask, y + ChunkMask, z + ChunkMask);
+        }
+    }
+
     private delegate void PartInVolume(int part, int originX, int originY, int originZ, ref RowCutter rows);
 
     /// <summary>
