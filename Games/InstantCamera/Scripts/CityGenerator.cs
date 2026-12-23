@@ -78,6 +78,9 @@ public sealed class CityGenerator : ITerrainGenerator
             new River(_materials),
         };
 
+        // Over all of it, the river included, whose bed its pillars keep out of
+        landmarks.Add(new Freeway(_materials, landmarks[^1].Bounds));
+
         // The small things last, and only where none of the big ones stands
         Landmark[] big = landmarks.ToArray();
         landmarks.AddRange(LifeguardTower.Along(_materials, (x, z) => big.Any(landmark => landmark.Covers(x, z))));

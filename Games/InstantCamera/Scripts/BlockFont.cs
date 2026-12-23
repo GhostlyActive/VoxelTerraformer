@@ -2,7 +2,8 @@ namespace Games.InstantCamera;
 
 /// <summary>
 /// Letters and digits of five dots by seven, for lettering built out of blocks: the sign on the
-/// hill, the numbers on the sound stages. Only the characters the city writes are here.
+/// hill, the numbers on the sound stages and over the freeway. Only the characters the city
+/// writes are here.
 /// </summary>
 internal static class BlockFont
 {
@@ -20,6 +21,7 @@ internal static class BlockFont
         ['P'] = new[] { "####.", "#...#", "#...#", "####.", "#....", "#....", "#...." },
         ['I'] = new[] { "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####" },
         ['R'] = new[] { "####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#" },
+        ['0'] = new[] { ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###." },
         ['1'] = new[] { "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###." },
         ['2'] = new[] { ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####" },
         ['3'] = new[] { "####.", "....#", "....#", ".###.", "....#", "....#", "####." },

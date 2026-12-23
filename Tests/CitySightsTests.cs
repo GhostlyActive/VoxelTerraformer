@@ -77,7 +77,7 @@ public class LandmarkTests
             Assert.True(places.Add(start.Place), $"two sights are called {start.Place}");
         }
 
-        Assert.Equal(7, places.Count);
+        Assert.Equal(8, places.Count);
     }
 
     /// <summary>The landmark starts are drawn often enough to be found, and the rest of the city still comes up</summary>

@@ -49,6 +49,9 @@ internal sealed class CityMaterials
     /// <summary>The white of the letters on the hill</summary>
     public required byte SignWhite { get; init; }
 
+    /// <summary>The green of a freeway sign</summary>
+    public required byte SignGreen { get; init; }
+
     /// <summary>Dark steel: scaffolds, masts, the legs of a water tower</summary>
     public required byte Steel { get; init; }
 
@@ -156,6 +159,7 @@ internal sealed class CityMaterials
         Shrub = Block("city.shrub", 112, 126, 74),
 
         SignWhite = Block("city.sign", 246, 246, 240),
+        SignGreen = Block("city.sign green", 22, 112, 70),
         Steel = Block("city.steel", 74, 78, 84),
         Copper = Block("city.copper", 78, 124, 112),
 
