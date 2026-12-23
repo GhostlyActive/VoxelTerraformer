@@ -19,10 +19,28 @@ internal sealed partial class Photograph
         private readonly List<VoxelBody> _cut = new();
         private bool _filled;
 
-        private Hole(IBodyHost host, VoxelWorld.KeptSlabs terrain)
+        private Hole(IBodyHost host, FrustumVolume volume, VoxelWorld.KeptSlabs terrain)
         {
             _host = host;
             _terrain = terrain;
+            Volume = volume;
+        }
+
+        /// <summary>The frame it was cut with</summary>
+        public FrustumVolume Volume { get; }
+
+        private CellSet _cutThrough = new();
+
+        /// <summary>
+        /// Every block of the ground the frame's faces went through, gone now or not: where
+        /// <see cref="Falling"/> starts looking for what the cut left without a hold. Handed
+        /// over once; a deep photograph's is too large to keep for as long as the hole is.
+        /// </summary>
+        public CellSet TakeCutThrough()
+        {
+            CellSet cut = _cutThrough;
+            _cutThrough = new CellSet();
+            return cut;
         }
 
         /// <summary>The bodies that lost something to the hole, those it left nothing of included</summary>
@@ -46,9 +64,9 @@ internal sealed partial class Photograph
         /// </summary>
         public static Hole Carve(IBodyHost host, FrustumVolume volume, float preciseReach, VoxelBody? spared = null)
         {
-            var hole = new Hole(host, host.World.Keep(volume));
+            var hole = new Hole(host, volume, host.World.Keep(volume));
 
-            host.World.CarveInside(volume, preciseReach);
+            host.World.CarveInside(volume, preciseReach, hole._cutThrough);
             foreach (VoxelBody body in host.Bodies.ToList())
             {
                 if (body == spared) continue;

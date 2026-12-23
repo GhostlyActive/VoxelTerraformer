@@ -37,6 +37,7 @@ internal sealed partial class Photograph : IDisposable
 
     private readonly VoxelTerrainScene _scene;
     private readonly List<VoxelBody> _pieces;
+    private readonly Dictionary<VoxelBody, CellSet> _onFrame;
     private readonly RenderTexture2D _picture;
     private bool _prepared;
     private bool _rendered;
@@ -55,10 +56,11 @@ internal sealed partial class Photograph : IDisposable
     /// <summary>The floors it shows along the sides of its frame, where it was taken: what <see cref="Footing"/> sets it down by</summary>
     public IReadOnlyList<Vector3> RimFloors { get; }
 
-    private Photograph(VoxelTerrainScene scene, List<VoxelBody> pieces, CameraPose pose, float tanHalf, float depth)
+    private Photograph(VoxelTerrainScene scene, List<VoxelBody> pieces, Dictionary<VoxelBody, CellSet> onFrame, CameraPose pose, float tanHalf, float depth)
     {
         _scene = scene;
         _pieces = pieces;
+        _onFrame = onFrame;
         Pose = pose;
         TanHalf = tanHalf;
         Depth = depth;
@@ -105,21 +107,36 @@ internal sealed partial class Photograph : IDisposable
         FrustumVolume volume = FrustumVolume.FromPose(pose, tanHalf, tanHalf, Near, depth);
 
         var pieces = new List<VoxelBody>();
-        if (scene.World.CopyInside(volume, "photo", PreciseReach) is { } terrain) pieces.Add(terrain);
+        var onFrame = new Dictionary<VoxelBody, CellSet>();
+
+        // Where the frame cut each piece out of the picture is noted while it is copied: that
+        // is where the piece will be looked at for a hold when it is put down
+        var cut = new CellSet();
+        if (scene.World.CopyInside(volume, "photo", PreciseReach, cut) is { } terrain)
+        {
+            pieces.Add(terrain);
+            onFrame[terrain] = cut;
+        }
 
         // Pieces of earlier photographs are copied in their own grids, so a photograph of a
         // photograph is as sharp as the first
         foreach (VoxelBody body in scene.Bodies)
         {
             if (body == spared) continue;
-            if (body.CopyInside(volume, PreciseReach) is not { } copy) continue;
+
+            cut = new CellSet();
+            if (body.CopyInside(volume, PreciseReach, cut) is not { } copy) continue;
 
             pieces.Add(copy);
+            onFrame[copy] = cut;
             copied?.Invoke(body, copy);
         }
 
-        return new Photograph(scene, pieces, pose, tanHalf, depth);
+        return new Photograph(scene, pieces, onFrame, pose, tanHalf, depth);
     }
+
+    /// <summary>The voxels of one of the photograph's pieces that its frame went through, in the piece's grid; null for a body that is none of its pieces</summary>
+    public CellSet? OnFrame(VoxelBody piece) => _onFrame.GetValueOrDefault(piece);
 
     /// <summary>
     /// A frame's worth of developing: mesh the pieces within the frame's budget, render the

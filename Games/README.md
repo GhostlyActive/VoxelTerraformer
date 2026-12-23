@@ -62,6 +62,14 @@ which shines always, or carry a `NightLight`, which shines only once the sun is 
 that share of the rooms. Light that falls on what is around it is a different thing:
 `scene.AddLight` for one that passes, `scene.SteadyLights` for those a game keeps itself.
 
+What a cut leaves hanging: `new Support(world, pieces, mostBlocks)` takes the world and the
+bodies that stand in it as one structure and finds what no longer leads to the bottom of the
+world, by faces, edges or corners, or through a piece it touches. Seed it where something was
+cut (`world.CarveInside` names the blocks its faces went through), call `Step` each frame until
+it is through, and what comes back loose leaves the world with `world.CopyOut` and `world.Clear`,
+or a body with `body.CopyOut` and `body.Clear`. `body.Underside` and a `WorldFeeler` are what a
+body feels the ground with on its way down. Instant Camera's `Falling` shows the whole of it.
+
 Dials: `Context.Tuning.AddSection("MY GAME", save)` puts the game's own values into the menu on
 **M**, next to the scene's; `Context.Store.Load<T>(key)` / `Save` keep them (or anything else,
 such as a leaderboard) in the product's settings file. Remove the section in `Unload`. Rocket

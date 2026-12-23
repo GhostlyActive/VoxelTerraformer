@@ -28,6 +28,9 @@ namespace Games.InstantCamera;
 /// And any car can be driven: the player gets in, and a print put down ahead of them is a
 /// ramp, a wall or a missing bridge a moment later.
 ///
+/// Whatever a cut leaves without a hold falls: the top of a tower whose middle a photograph
+/// took, the crown of a palm without its trunk, a print put down where it touches nothing.
+///
 /// The world is a city loosely after Los Angeles, with towers, palms, a beach and wooded hills
 /// under snowy mountains, and every game starts somewhere else in it. Cars drive its streets;
 /// they are voxel bodies too, so a photograph takes them along, whole or cut, and put down
@@ -84,6 +87,7 @@ public sealed class InstantCameraGame : Game
     private FerrisWheel _wheel = null!;
     private NightLights _night = null!;
     private Sky _sky = null!;
+    private Falling _falling = null!;
     private float? _sunTarget;
     private ViewModelPainter _painter = null!;
     private readonly Hands _hands = new();
@@ -210,6 +214,11 @@ public sealed class InstantCameraGame : Game
         _sky = new Sky(_host, _city.Materials, _city.Landmark<Pier>().Hub, measuring ? new Random(InstantCameraBenchmark.Seed) : Random.Shared);
         _night = new NightLights(_scene.World, _city.Materials.Lamp, _city.Landmarks.Select(landmark => landmark.Floodlight).OfType<PointLight>().ToList());
 
+        _falling = new Falling(_host, _scene.PrepareBodies);
+        _falling.CameLoose += OnCameLoose;
+        _falling.Landed += OnLanded;
+        _falling.Crumbled += OnCrumbled;
+
         // Pieces lie at any angle and meet the ground in small ledges: walk up those instead of
         // jumping at every one. A whole block still takes a jump.
         _scene.Player.StepHeight = 0.55f;
@@ -225,6 +234,7 @@ public sealed class InstantCameraGame : Game
         Context.Audio.Define("shutter", new SfxShape(0.09f, 2400f, 700f, 0.85f, 28f));
         Context.Audio.Define("place", new SfxShape(0.5f, 180f, 760f, 0.35f, 3.5f));
         Context.Audio.Define("crash", new SfxShape(0.22f, 140f, 55f, 0.9f, 9f));
+        Context.Audio.Define("thud", new SfxShape(0.7f, 110f, 38f, 0.85f, 4.5f));
 
         if (measuring) _benchmark = new InstantCameraBenchmark(this, _scene, Context);
     }
@@ -263,6 +273,59 @@ public sealed class InstantCameraGame : Game
 
         _scene.Particles.SpawnDebris(position, away * (1.5f + random.NextSingle() * 3f) + scatter * 5f + Vector3.UnitY * 2f,
             BlockRegistry.Get(block).BaseColor, CarModel.VoxelSize);
+    }
+
+    /// <summary>Something lost its hold and starts to fall: whatever stood on it has to look at what it stands on</summary>
+    private void OnCameLoose(VoxelBody body)
+    {
+        _cars.LookAgain();
+
+        if (_down != null && _down.Placement.Pieces.Contains(body)) Context.ShowStatus("It touches nothing here: it falls");
+    }
+
+    /// <summary>A bit too small to fall crumbled: each of its voxels goes as a crumb in its own colour, and is gone</summary>
+    private void OnCrumbled(Vector3 position, byte block, float size)
+    {
+        Random random = Random.Shared;
+        var scatter = new Vector3(random.NextSingle() - 0.5f, random.NextSingle() * 0.5f, random.NextSingle() - 0.5f);
+
+        _scene.Particles.SpawnDebris(position, scatter * 3f, BlockRegistry.Get(block).BaseColor, size * 0.6f);
+    }
+
+    /// <summary>
+    /// A piece came down: dust around where it lies, a thud that is deeper the wider the piece
+    /// and louder the faster and the nearer it was, and close by the ground shakes. A player it
+    /// came down around is lifted out on top of it.
+    /// </summary>
+    private void OnLanded(Landing landing)
+    {
+        _cars.LookAgain();
+        FreePlayer();
+
+        // A piece that only settled by a hand's breadth makes no noise about it
+        if (landing.Fell < 0.3f) return;
+
+        Random random = Random.Shared;
+        int puffs = Math.Clamp((int)(landing.Width / 2.5f), 2, 14);
+        float size = Math.Clamp(landing.Width / 10f, 0.5f, 1.5f);
+
+        for (int i = 0; i < puffs; i++)
+        {
+            float angle = random.NextSingle() * MathF.Tau;
+            var away = new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle));
+
+            _scene.Particles.SpawnSmoke(landing.At + away * (landing.Width * 0.35f * random.NextSingle()) + Vector3.UnitY * 0.3f,
+                away * 2.5f + Vector3.UnitY * 1.2f, 5, size);
+        }
+
+        float distance = Vector3.Distance(landing.At, _scene.Camera.Position);
+        float weight = Math.Clamp(landing.Width / 30f, 0.15f, 1f) * Math.Clamp(landing.Speed / 20f, 0.2f, 1f);
+        float volume = weight * Math.Clamp(1f - distance / 300f, 0f, 1f);
+
+        if (volume > 0.02f) Context.Audio.Play("thud", volume, 1.2f - 0.5f * Math.Clamp(landing.Width / 40f, 0f, 1f));
+
+        const float felt = 60f;
+        if (distance < felt) _scene.Shake(weight * 0.6f * (1f - distance / felt));
     }
 
     /// <summary>The city's dials: the saved ones, or its own defaults where nothing is saved yet</summary>
@@ -380,6 +443,9 @@ public sealed class InstantCameraGame : Game
         TurnTheSun(dt);
 
         _sky.Update(dt);
+
+        // Before the scene moves the player: what lands this frame is under their feet in it
+        _falling.Update(dt, _settings.Gravity);
 
         // The big wheel takes whoever stands in a gondola round with it, before the scene moves them on the floor they stand on
         Vector3 carried = _wheel.Update(dt, _scene.Player.Position);
@@ -640,6 +706,8 @@ public sealed class InstantCameraGame : Game
         Photograph.Hole hole = shot.CutOut(_host, OwnCar);
         _cars.CutOut(hole);
         _sky.CutOut(hole);
+        _falling.CutOut(hole);
+        SortOutFlyers(hole);
 
         if (_down != null)
         {
@@ -692,8 +760,28 @@ public sealed class InstantCameraGame : Game
         _cars.Placed(placement);
         IReadOnlyList<(string Name, Flight Flight)> flyers = _sky.Placed(placement);
 
+        // Cars drive and flyers fly; every other piece lies where it is put, if anything holds it there
+        _falling.Placed(placement, placement.Pieces.Where(piece => _cars.CarOf(piece) == null && !_sky.Flies(piece)), print.OnFrame);
+        SortOutFlyers(placement.Hole);
+
         _down = new PutDown(print, placement, pose, stoodAt);
         return flyers;
+    }
+
+    /// <summary>
+    /// After the camera cut into flyers or gave them back what it had cut: one that too little
+    /// is left of to fly is a piece like any other from here on, and falls; one that is whole
+    /// again is the sky's again
+    /// </summary>
+    private void SortOutFlyers(Photograph.Hole? hole)
+    {
+        if (hole == null) return;
+
+        foreach (VoxelBody body in _sky.Grounded) _falling.Take(body);
+
+        foreach (VoxelBody body in _sky.Aloft)
+            if (_falling.Has(body))
+                _falling.Release(body);
     }
 
     /// <summary>The line for a print with flyers in it: which of them fly on, or why none does</summary>
@@ -704,7 +792,7 @@ public sealed class InstantCameraGame : Game
         if (flyers.Any(flyer => flyer.Flight == Flight.FliesOn)) return $"Flying on from here: {The(Flight.FliesOn)}";
         if (flyers.Any(flyer => flyer.Flight == Flight.NoRoom)) return $"No room here for {The(Flight.NoRoom)} to fly: it waits until its way is free";
 
-        return $"Too little of {The(Flight.TooLittle)} in the picture to fly: it stays where you put it";
+        return $"Too little of {The(Flight.TooLittle)} in the picture to fly";
     }
 
     /// <summary>Takes the print that was put down last out of the world again, and with it everything it did there</summary>
@@ -712,9 +800,14 @@ public sealed class InstantCameraGame : Game
     {
         PutDown down = _down!;
 
+        // First what fell because of the print goes back, then the print itself
+        _falling.Undo(down.Placement);
+
         down.Print.TakeBack(down.Placement);
         _cars.TakenBack(down.Placement);
         _sky.TakenBack(down.Placement);
+        _falling.TakenBack(down.Placement);
+        SortOutFlyers(down.Placement.Hole);
         _down = null;
 
         return down;
@@ -759,9 +852,13 @@ public sealed class InstantCameraGame : Game
         _cut = null;
         _sinceCut = float.MaxValue;
 
+        _falling.Undo(cut.Hole);
+
         cut.Hole.Fill();
         _cars.FilledIn(cut.Hole);
         _sky.FilledIn(cut.Hole);
+        _falling.FilledIn(cut.Hole);
+        SortOutFlyers(cut.Hole);
 
         Unbury(cut.StoodAt);
         Context.Audio.Play("place", 0.5f, 1.6f);
@@ -995,7 +1092,7 @@ public sealed class InstantCameraGame : Game
     }
 
     public override string DebugReport()
-        => $"[report] pieces {PieceReport()} cars {_cars.Report} prints {_prints.Count} (in hand {_inHand + 1}) put down {(_down != null ? "one to take back" : "none")} cut out {(_cut != null ? "one to put back" : "none")} player {_scene.Player.Position}";
+        => $"[report] pieces {PieceReport()} falling {_falling.InTheAir} of {_falling.Count} cars {_cars.Report} prints {_prints.Count} (in hand {_inHand + 1}) put down {(_down != null ? "one to take back" : "none")} cut out {(_cut != null ? "one to put back" : "none")} player {_scene.Player.Position}";
 
     /// <summary>What the pieces in the world cost: how many, their triangles, and the memory of meshes and blocks</summary>
     private string PieceReport()

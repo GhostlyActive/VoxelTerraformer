@@ -508,6 +508,38 @@ public class PhotographedFlyerTests
     }
 
     [Fact]
+    public void AHelicopterThatFliesNoMoreIsGroundedWithItsRotor()
+    {
+        using var field = new Field();
+        VoxelBody helicopter = field.Named("helicopter");
+        VoxelBody rotor = field.Named("rotor");
+
+        Assert.Contains(helicopter, field.Sky.Aloft);
+        Assert.Contains(rotor, field.Sky.Aloft);
+        Assert.Empty(field.Sky.Grounded);
+
+        // A cut takes most of its body; nothing touches the rotor
+        int body = helicopter.CountSolid();
+        int blades = rotor.CountSolid();
+        Photograph.Hole hole = Photograph.Hole.Carve(field, Frame_(helicopter, 30f, 2f, 0.12f).Volume, PreciseReach, spared: rotor);
+        field.Sky.CutOut(hole);
+
+        Assert.InRange(helicopter.CountSolid(), 1, (int)(body * Sky.Enough) - 1);
+        Assert.Equal(blades, rotor.CountSolid());
+
+        // Both are grounded: a rotor does not stay up over a body that goes down
+        Assert.Equal(new[] { helicopter, rotor }, field.Sky.Grounded);
+        Assert.DoesNotContain(helicopter, field.Sky.Aloft);
+        Assert.DoesNotContain(rotor, field.Sky.Aloft);
+
+        // Filled in again, they fly
+        hole.Fill();
+        field.Sky.FilledIn(hole);
+        Assert.Empty(field.Sky.Grounded);
+        Assert.Contains(rotor, field.Sky.Aloft);
+    }
+
+    [Fact]
     public void AHelicopterFliesOnlyWithItsRotorInThePicture()
     {
         using var field = new Field();
@@ -791,8 +823,17 @@ public class PhotographedFlyerTests
 
         Place(other, ofTheAirship, Holding(new Vector3(60f, 60f, 0f), Vector3.UnitX));
         Photograph.Hole hole = Photograph.Hole.Carve(other, Frame_(slow, 90f, -14f, 0.2f).Volume, PreciseReach);
+        Assert.Contains(slow, other.Sky.Aloft);
+        Assert.Empty(other.Sky.Grounded);
+
         other.Sky.CutOut(hole);
         Assert.InRange(slow.CountSolid(), 1, (int)(airship.CountSolid() * Sky.Enough) - 1);
+
+        // It flies no more: the sky says so, for whoever lets things fall
+        Assert.Same(slow, Assert.Single(other.Sky.Grounded));
+        Assert.DoesNotContain(slow, other.Sky.Aloft);
+        Assert.True(other.Sky.Flies(slow));
+        Assert.Contains(airship, other.Sky.Aloft);
 
         Vector3 hangs = slow.Position;
         Place(other, ofTheHelicopter, Holding(new Vector3(0f, 60f, 0f), Vector3.UnitX, metres: 30f));
@@ -873,7 +914,7 @@ public class PhotographedFlyerTests
         // Whatever flies is named, once; if nothing does, what waits; and only then what there is too little of
         Assert.Equal("Flying on from here: the airship and the gull", flies);
         Assert.Equal("No room here for the airship to fly: it waits until its way is free", waits);
-        Assert.Equal("Too little of the helicopter in the picture to fly: it stays where you put it", stays);
+        Assert.Equal("Too little of the helicopter in the picture to fly", stays);
     }
 
     [Fact]

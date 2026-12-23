@@ -41,6 +41,9 @@ internal sealed partial class Photograph
         /// <summary>Bytes held on to for taking the photograph back</summary>
         public long KeptBytes => _hole?.KeptBytes ?? 0;
 
+        /// <summary>The hole that was cut for the pieces, if they were put down by a photograph</summary>
+        public Hole? Hole => _hole;
+
         /// <summary>
         /// Puts pieces down that were seen from <paramref name="from"/>, as seen from
         /// <paramref name="to"/>: whatever stands inside the frame there is cut away, out of the

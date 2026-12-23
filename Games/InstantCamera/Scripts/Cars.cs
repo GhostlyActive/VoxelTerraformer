@@ -424,7 +424,7 @@ internal sealed partial class Cars
     }
 
     /// <summary>The world changed: everything that had come to rest looks again at what it rests on</summary>
-    private void LookAgain()
+    public void LookAgain()
     {
         foreach (Car car in _cars)
         {

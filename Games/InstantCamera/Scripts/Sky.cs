@@ -7,7 +7,7 @@ namespace Games.InstantCamera;
 /// <summary>What became of a flyer in a photograph when the photograph was put down</summary>
 internal enum Flight : byte
 {
-    /// <summary>The picture shows too little of it: it is a piece like any other, and stays where it was put</summary>
+    /// <summary>The picture shows too little of it: it is a piece like any other, and lies where it was put or falls from there</summary>
     TooLittle,
 
     /// <summary>It would fly, but where it was put it can go neither on nor up: it waits until it can</summary>
@@ -96,7 +96,7 @@ internal sealed class Sky
         /// <summary>Metres it has climbed over what was in its way</summary>
         public float Lift { get; set; }
 
-        /// <summary>Enough of it is there to fly. What is not aloft hangs where it was.</summary>
+        /// <summary>Enough of it is there to fly. What is not aloft the sky moves no more: it is among the <see cref="Grounded"/>.</summary>
         public bool Aloft { get; set; } = true;
     }
 
@@ -125,6 +125,29 @@ internal sealed class Sky
     public IEnumerable<VoxelBody> Bodies => _flyers.Select(flyer => flyer.Body);
 
     public VoxelBody Airship => _flyers[0].Body;
+
+    /// <summary>Is this body a flyer's, or a flyer's rotor? Then where it is in the air is the sky's business.</summary>
+    public bool Flies(VoxelBody body) => _byBody.ContainsKey(body);
+
+    /// <summary>
+    /// The bodies and rotors of the flyers too little is left of to fly: the sky no longer moves
+    /// them, and what becomes of them is up to whoever lets things fall
+    /// </summary>
+    public IEnumerable<VoxelBody> Grounded => BodiesOf(aloft: false);
+
+    /// <summary>The bodies and rotors of the flyers that fly</summary>
+    public IEnumerable<VoxelBody> Aloft => BodiesOf(aloft: true);
+
+    private IEnumerable<VoxelBody> BodiesOf(bool aloft)
+    {
+        foreach (Flyer flyer in _flyers)
+        {
+            if (flyer.Aloft != aloft) continue;
+
+            yield return flyer.Body;
+            if (flyer.Rotor != null) yield return flyer.Rotor;
+        }
+    }
 
     public Sky(IBodyHost host, CityMaterials materials, Vector3 pierHead, Random random)
     {
@@ -321,8 +344,8 @@ internal sealed class Sky
 
     /// <summary>
     /// The bodies near enough to a flyer to be in its way. Whatever flies is left out, itself
-    /// included: gulls fly through each other. A flyer that hangs where it was cut is in the
-    /// way like any other piece.
+    /// included: gulls fly through each other. A flyer that flies no more is in the way like
+    /// any other piece.
     /// </summary>
     private void Gather(Flyer flyer, Vector3 at, float reach)
     {
@@ -435,7 +458,7 @@ internal sealed class Sky
         Recount(placement.Cut);
     }
 
-    /// <summary>A photograph cut out what it shows: a flyer it left too little of hangs where it was</summary>
+    /// <summary>A photograph cut out what it shows: a flyer it left too little of flies no more, and is among the <see cref="Grounded"/></summary>
     public void CutOut(Photograph.Hole hole) => Recount(hole.Cut);
 
     /// <summary>The hole a photograph cut out was filled again: what is whole again flies again. Call it once the hole has given back what it took.</summary>
