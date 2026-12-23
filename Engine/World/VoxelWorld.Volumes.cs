@@ -15,8 +15,11 @@ public partial class VoxelWorld
     /// through keep only their inside part, at sub-voxel precision, within
     /// <paramref name="preciseReach"/> metres of the eye; further out each goes whole to the side
     /// its centre is on. Null when nothing solid was inside, or nothing there was loaded.
+    /// <paramref name="onFaces"/> is given every voxel of the body that one of the volume's
+    /// faces went through, in the body's own grid: where the picture was cut out of the world,
+    /// which is where whatever it shows without its footing ends.
     /// </summary>
-    public VoxelBody? CopyInside(FrustumVolume volume, string name, float preciseReach = float.PositiveInfinity)
+    public VoxelBody? CopyInside(FrustumVolume volume, string name, float preciseReach = float.PositiveInfinity, CellSet? onFaces = null)
     {
         var parts = new Dictionary<(int X, int Y, int Z), VoxelBody.Part>();
         var shaped = new List<VoxelBody.ShapedVoxel>();
@@ -82,20 +85,29 @@ public partial class VoxelWorld
 
                     (copy ??= new byte[SlabVolume])[at] = id;
                     if (field != null) shaped.Add(new VoxelBody.ShapedVoxel(worldX, worldY, worldZ, field));
+
+                    onFaces?.Add(worldX, worldY, worldZ);
                 });
 
             if (copy != null) parts[(coord.X, slab, coord.Z)] = new VoxelBody.Part(copy, BlockRegistry.Air);
         });
 
-        return VoxelBody.FromParts(name, parts, shaped, source: null);
+        VoxelBody? body = VoxelBody.FromParts(name, parts, shaped, source: null);
+
+        // The body's grid starts at a chunk's and a slab's corner: whole cubes from the world's
+        if (body != null) onFaces?.ShiftByCubes(-body.ColorOrigin.X / Chunk.Size, -body.ColorOrigin.Y / Chunk.SlabHeight, -body.ColorOrigin.Z / Chunk.Size);
+
+        return body;
     }
 
     /// <summary>
     /// Removes everything inside <paramref name="volume"/>, cutting the blocks on its faces at
     /// sub-voxel precision within <paramref name="preciseReach"/> metres of the eye and whole
     /// beyond, the same way <see cref="CopyInside"/> takes them. Returns whether anything changed.
+    /// <paramref name="cutThrough"/> is given every solid block a face went through, gone now or
+    /// not: where the cut ran, for <see cref="Support"/> to start from.
     /// </summary>
-    public bool CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
+    public bool CarveInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity, CellSet? cutThrough = null)
     {
         var touched = new Dictionary<ChunkCoord, (int Low, int High)>();
 
@@ -122,6 +134,8 @@ public partial class VoxelWorld
                 {
                     (int worldX, int worldY, int worldZ) = (originX + x, originY + y, originZ + z);
                     if (!BlockRegistry.IsSolid(chunk.GetLocal(x, worldY, z, Height))) return;
+
+                    cutThrough?.Add(worldX, worldY, worldZ);
 
                     var center = new Vector3(worldX + 0.5f, worldY + 0.5f, worldZ + 0.5f);
                     bool whole = VolumeCut.WholeBeyondReach(volume, center, preciseReach, out bool inside);

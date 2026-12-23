@@ -19,7 +19,7 @@ namespace VoxelEngine.World;
 /// <summary>Reports a voxel a carve took out: its centre in world space and the material that was there</summary>
 public delegate void VoxelRemoved(Vector3 worldPosition, byte block);
 
-public sealed class VoxelBody
+public sealed partial class VoxelBody
 {
     private const int ChunkShift = 5;
 
@@ -472,8 +472,10 @@ public sealed class VoxelBody
     /// something. Voxels the volume's faces cut through keep only their inside part, at sub-voxel
     /// precision, within <paramref name="preciseReach"/> metres of the eye; further out each goes
     /// whole to the side its centre is on. Null when nothing solid lies inside.
+    /// <paramref name="onFaces"/> is given every voxel of the copy that one of the volume's
+    /// faces went through, in the copy's own grid.
     /// </summary>
-    public VoxelBody? CopyInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity)
+    public VoxelBody? CopyInside(FrustumVolume volume, float preciseReach = float.PositiveInfinity, CellSet? onFaces = null)
     {
         var parts = new Dictionary<(int X, int Y, int Z), Part>();
         var shaped = new List<ShapedVoxel>();
@@ -541,12 +543,23 @@ public sealed class VoxelBody
 
                     (copy ??= new byte[ChunkVolume])[at] = id;
                     if (field != null) shaped.Add(new ShapedVoxel(gridX, gridY, gridZ, field));
+
+                    onFaces?.Add(gridX, gridY, gridZ);
                 });
 
             if (copy != null) parts[place] = new Part(copy, BlockRegistry.Air);
         });
 
-        return FromParts(Name, parts, shaped, this);
+        VoxelBody? body = FromParts(Name, parts, shaped, this);
+
+        // The copy's grid starts at one of this grid's sub-chunks: whole cubes further on
+        if (body != null)
+            onFaces?.ShiftByCubes(
+                (ColorOrigin.X - body.ColorOrigin.X) / ChunkSize,
+                (ColorOrigin.Y - body.ColorOrigin.Y) / ChunkSize,
+                (ColorOrigin.Z - body.ColorOrigin.Z) / ChunkSize);
+
+        return body;
     }
 
     /// <summary>A sub-chunk on its way into a new body: its blocks, or null and the one block it consists of</summary>
@@ -808,21 +821,30 @@ public sealed class VoxelBody
 
     /// <summary>
     /// Every sub-chunk with something solid in it that the volume reaches into: its index, the
-    /// voxel coordinate of its lower corner, and its rows sorted against the volume.
+    /// voxel coordinate of its lower corner, and its rows sorted against the volume. With
+    /// <paramref name="beyond"/> the volume's faces count that many voxels thicker on either
+    /// side: voxels that far from a face are still "on" it.
     /// </summary>
-    private void ForEachPartIn(FrustumVolume volume, PartInVolume visit)
+    private void ForEachPartIn(FrustumVolume volume, PartInVolume visit, float beyond = 0f)
     {
         // A body the volume does not come near is not worth walking through
-        if (volume.SignedDistance(Position) < -BoundingRadius) return;
+        float around = BoundingRadius + beyond * VoxelScale;
+        if (volume.SignedDistance(Position) < -around) return;
         Vector3 nearest = Vector3.Clamp(Position, volume.Bounds.Min, volume.Bounds.Max);
-        if (Vector3.DistanceSquared(nearest, Position) > BoundingRadius * BoundingRadius) return;
+        if (Vector3.DistanceSquared(nearest, Position) > around * around) return;
 
         (Vector3 min, Vector3 max) = LocalBounds(volume.Corners);
+
+        if (beyond > 0f)
+        {
+            min = Vector3.Max(min - new Vector3(beyond), Vector3.Zero);
+            max = Vector3.Min(max + new Vector3(beyond), new Vector3(Size - 0.001f));
+        }
 
         Vector3 stepX = DirectionToWorld(Vector3.UnitX) * VoxelScale;
         Vector3 stepY = DirectionToWorld(Vector3.UnitY) * VoxelScale;
         Vector3 stepZ = DirectionToWorld(Vector3.UnitZ) * VoxelScale;
-        float margin = VolumeCut.HalfDiagonal * VoxelScale;
+        float margin = (VolumeCut.HalfDiagonal + beyond) * VoxelScale;
         Span<float> scratch = stackalloc float[RowCutter.ScratchLength];
 
         for (int chunkY = (int)min.Y >> ChunkShift; chunkY <= (int)max.Y >> ChunkShift; chunkY++)
