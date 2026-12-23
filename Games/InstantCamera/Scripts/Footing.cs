@@ -13,6 +13,11 @@ namespace Games.InstantCamera;
 /// floors the world has in those places. If far more of them meet a block or two higher or
 /// lower than at the height of the hand, that is where the print goes. Where nothing meets,
 /// in mid-air or on broken ground, it stays where the hand has it.
+///
+/// A print held tilted is a ramp, and a ramp is for driving up. Tilted about the eye, the
+/// street it shows begins a few metres ahead and, tipped up by a quarter of a right angle, a
+/// metre over the road: a step no car gets up. So a tilted print goes up or down by whatever
+/// it takes for its floor to begin on the ground that is there.
 /// </summary>
 internal static class Footing
 {
@@ -27,6 +32,12 @@ internal static class Footing
 
     /// <summary>Floors that have to meet before a print is moved for them: a few that happen to line up are no ground</summary>
     private const int Least = 6;
+
+    /// <summary>Metres up or down a tilted print is moved at most for its floor to begin on the ground</summary>
+    public const float RampReach = 3f;
+
+    /// <summary>Tilted further than this a print's floor is a wall, and is left as held</summary>
+    private static readonly float SteepestRamp = MathF.Cos(50f * MathF.PI / 180f);
 
     /// <summary>Can one stand on it? Pieces of terrain, on the world's own spacing; not cars, which are built of far finer voxels</summary>
     public static bool IsGround(VoxelBody body) => body.VoxelScale >= 0.5f;
@@ -147,5 +158,64 @@ internal static class Footing
         if (meeting[best] < Least || meeting[best] < 2 * meeting[Reach]) return 0;
 
         return best - Reach;
+    }
+
+    /// <summary>
+    /// How far up (or, negative, down) a print that is held tilted should go for the floor it
+    /// shows to begin on the ground, from the pose <paramref name="put"/> it would be put down
+    /// in; 0 for one that is upright, which <see cref="Settle"/> sees to, for one tilted so far
+    /// that its floor is a wall, and where no ground is within <see cref="RampReach"/>.
+    ///
+    /// The floor begins where its plane comes out of the lower side of the frame. That line is
+    /// found in the middle of the frame, from the floor nearest to the eye, and set on the
+    /// ground straight above or below it.
+    /// </summary>
+    public static float Ramp(IReadOnlyList<Vector3> floors, CameraPose taken, CameraPose put, float tanHalf, Func<Vector3, bool> solid)
+    {
+        (Quaternion turn, Vector3 move) = CameraPose.Between(taken, put);
+
+        Vector3 up = Vector3.Transform(Vector3.UnitY, turn);
+        if (up.Y >= 0.999f || up.Y < SteepestRamp) return 0f;
+
+        // The top of the floor nearest to the eye, where it comes to lie
+        Vector3? nearest = null;
+        float least = float.MaxValue;
+
+        foreach (Vector3 floor in floors)
+        {
+            Vector3 top = Vector3.Transform(floor + Vector3.UnitY * 0.5f, turn) + move;
+            float away = new Vector2(top.X - put.Position.X, top.Z - put.Position.Z).LengthSquared();
+            if (away >= least) continue;
+
+            least = away;
+            nearest = top;
+        }
+
+        if (nearest is not { } onTheFloor) return 0f;
+
+        // Down the middle of the frame's lower side, to where the floor's plane crosses it
+        Vector3 along = put.Forward - put.Up * tanHalf;
+        float slope = Vector3.Dot(up, along);
+        if (MathF.Abs(slope) < 1e-4f) return 0f;
+
+        float reach = Vector3.Dot(up, onTheFloor - put.Position) / slope;
+        if (reach <= 0f) return 0f;
+
+        Vector3 begins = put.Position + along * reach;
+
+        // The ground there: from above it down to the first solid cell
+        const float cell = SubVoxels.CellSize;
+        if (solid(begins + Vector3.UnitY * RampReach)) return 0f;
+
+        for (float above = RampReach - cell; above >= -RampReach; above -= cell)
+        {
+            if (!solid(begins + Vector3.UnitY * above)) continue;
+
+            // The cell above this one was free: the ground's top is between the two, on the cell's upper side
+            float ground = MathF.Floor((begins.Y + above) / cell + 1f) * cell;
+            return ground - begins.Y;
+        }
+
+        return 0f;
     }
 }

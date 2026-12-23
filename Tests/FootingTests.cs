@@ -138,4 +138,102 @@ public class FootingTests
 
         Assert.Equal(0, Footing.Settle(floors, Taken, held, Ledges));
     }
+
+    // --- Held tilted: a ramp ---
+
+    /// <summary>The pose of a print held where it was taken, tipped up by so many degrees, and so much higher</summary>
+    private static CameraPose Tipped(float degrees, float higher = 0f)
+    {
+        (float sin, float cos) = MathF.SinCos(degrees * MathF.PI / 180f);
+        return CameraPose.FromLook(Taken.Position + Vector3.UnitY * higher, new Vector3(0f, sin, -cos), Vector3.UnitY);
+    }
+
+    /// <summary>Height at which the floor of a print put down in a pose begins: where its plane comes out of the frame's lower side</summary>
+    private static float FloorBeginsAt(CameraPose put)
+    {
+        (Quaternion turn, Vector3 move) = CameraPose.Between(Taken, put);
+
+        Vector3 up = Vector3.Transform(Vector3.UnitY, turn);
+        Vector3 onTheFloor = Vector3.Transform(new Vector3(3f, Top, -9f), turn) + move;
+        Vector3 along = put.Forward - put.Up * TanHalf;
+
+        return (put.Position + along * (Vector3.Dot(up, onTheFloor - put.Position) / Vector3.Dot(up, along))).Y;
+    }
+
+    [Theory]
+    [InlineData(8f)]
+    [InlineData(15f)]
+    [InlineData(30f)]
+    [InlineData(-10f)]
+    [InlineData(-25f)]
+    public void HeldTiltedItGoesToWhereItsFloorBeginsOnTheGround(float degrees)
+    {
+        CameraPose held = Tipped(degrees);
+
+        // As held, the street it shows would begin well over the road, or well under it
+        Assert.True(MathF.Abs(FloorBeginsAt(held) - Top) > 0.25f, $"as held it begins at {FloorBeginsAt(held)}");
+
+        float lift = Footing.Ramp(Floors(), Taken, held, TanHalf, LevelGround);
+        Assert.Equal(degrees > 0f, lift < 0f);
+
+        // Moved by what the footing says, it begins on the ground
+        Assert.Equal(Top, FloorBeginsAt(new CameraPose(held.Position + Vector3.UnitY * lift, held.Rotation)), 3);
+    }
+
+    [Theory]
+    [InlineData(1.5f)]
+    [InlineData(-2f)]
+    public void ARampHeldHigherOrLowerStillBeginsOnTheGround(float higher)
+    {
+        CameraPose held = Tipped(15f, higher);
+        float lift = Footing.Ramp(Floors(), Taken, held, TanHalf, LevelGround);
+
+        Assert.Equal(Top, FloorBeginsAt(new CameraPose(held.Position + Vector3.UnitY * lift, held.Rotation)), 3);
+    }
+
+    [Fact]
+    public void ARampGoesToTheGroundThatIsThereAndNoFurtherThanItsReach()
+    {
+        // Onto ground a block and a half higher, cut blocks and all
+        float lift = Footing.Ramp(Floors(), Taken, Tipped(15f), TanHalf, point => point.Y < Top + 1.5f);
+        Assert.Equal(Top + 1.5f, FloorBeginsAt(new CameraPose(Tipped(15f).Position + Vector3.UnitY * lift, Tipped(15f).Rotation)), 3);
+
+        // Held high over the ground, or with rock all around where its floor begins, it is left as held
+        Assert.Equal(0f, Footing.Ramp(Floors(), Taken, Tipped(15f, higher: Footing.RampReach + 2f), TanHalf, LevelGround));
+        Assert.Equal(0f, Footing.Ramp(Floors(), Taken, Tipped(15f), TanHalf, _ => true));
+        Assert.Equal(0f, Footing.Ramp(Floors(), Taken, Tipped(15f), TanHalf, _ => false));
+    }
+
+    [Fact]
+    public void OnlyATiltedPrintWithAFloorIsARamp()
+    {
+        // Upright is the other footing's business
+        Assert.Equal(0f, Footing.Ramp(Floors(), Taken, Held(1f), TanHalf, LevelGround));
+        Assert.Equal(0f, Footing.Ramp(Floors(), Taken, Tipped(0f, higher: 1f), TanHalf, LevelGround));
+
+        // Tipped so far that the street is a wall: held so that it would begin a metre over the
+        // road, it is set down up to fifty degrees, and left as held beyond
+        float under = Footing.Ramp(Floors(), Taken, Tipped(49f, higher: 1f - (FloorBeginsAt(Tipped(49f)) - Top)), TanHalf, LevelGround);
+        float over = Footing.Ramp(Floors(), Taken, Tipped(51f, higher: 1f - (FloorBeginsAt(Tipped(51f)) - Top)), TanHalf, LevelGround);
+
+        Assert.Equal(-1f, under, 2);
+        Assert.Equal(0f, over);
+
+        // A picture of the sky has no floor to set down
+        Assert.Equal(0f, Footing.Ramp(new List<Vector3>(), Taken, Tipped(15f), TanHalf, LevelGround));
+    }
+
+    [Fact]
+    public void ARampIsSetDownByTheFloorNearestToTheEye()
+    {
+        // The street it shows, and far off a roof five blocks higher: the roof is not what begins at the eye
+        List<Vector3> floors = Floors();
+        floors.Add(new Vector3(Taken.Position.X + 2f, Top + 4.5f, Taken.Position.Z - 45f));
+        floors.Insert(0, new Vector3(Taken.Position.X - 2f, Top + 4.5f, Taken.Position.Z - 46f));
+
+        CameraPose held = Tipped(15f);
+        float lift = Footing.Ramp(floors, Taken, held, TanHalf, LevelGround);
+
+        Assert.Equal(Top, FloorBeginsAt(new CameraPose(held.Position + Vector3.UnitY * lift, held.Rotation)), 3);
+    }
 }

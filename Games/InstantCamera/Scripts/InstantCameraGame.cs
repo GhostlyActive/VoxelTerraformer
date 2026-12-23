@@ -148,6 +148,9 @@ public sealed class InstantCameraGame : Game
     /// <summary>Blocks the raised print would be moved up, or down, to stand on the ground that is there</summary>
     private int _settled;
 
+    /// <summary>Metres the raised print, held tilted, would be moved up or down for its floor to begin on the ground</summary>
+    private float _ramped;
+
     /// <summary>How the raised print is drawn turned against the view; it follows where it will go, quickly but without a jump</summary>
     private Quaternion _heldShown = Quaternion.Identity;
     private float _depth = 40f;
@@ -476,7 +479,7 @@ public sealed class InstantCameraGame : Game
         _cars.Update(dt, position, view.Position, Vector3.Normalize(view.Target - view.Position));
 
         // The print turns to where it would go down, and a little of the way each frame: it clicks into line without a jolt
-        CameraPose held = HeldPose(out _snap, out _settled);
+        CameraPose held = HeldPose(out _snap, out _settled, out _ramped);
         Quaternion againstView = Quaternion.Normalize(Quaternion.Conjugate(CameraPose.FromCamera(_scene.Camera).Rotation) * held.Rotation);
         _heldShown = _printRaised ? Quaternion.Slerp(_heldShown, againstView, 1f - MathF.Exp(-28f * dt)) : againstView;
 
@@ -652,20 +655,28 @@ public sealed class InstantCameraGame : Game
     /// <summary>
     /// The pose the raised print would be put down in: as the player holds it, turned by the
     /// roll; with snapping on, straightened if it is nearly straight, and then set on the
-    /// ground if the ground is within a block or two
+    /// ground if the ground is within a block or two. Held tilted, it is a ramp, and goes up
+    /// or down until its floor begins on the ground.
     /// </summary>
-    private CameraPose HeldPose(out Snap snap, out int settled)
+    private CameraPose HeldPose(out Snap snap, out int settled, out float ramped)
     {
         CameraPose held = CameraPose.FromCamera(_scene.Camera, _roll);
 
         snap = Snap.Free;
         settled = 0;
+        ramped = 0f;
         if (!_snapping || !_printRaised || InHand is not { } print) return held;
 
+        Func<Vector3, bool> solid = Footing.SolidIn(_scene.World, _scene.Bodies);
         CameraPose straight = PrintSnap.Apply(print.Pose, held, out snap);
-        if (snap == Snap.Free) return straight;
 
-        settled = Footing.Settle(print.RimFloors, print.Pose, straight, Footing.SolidIn(_scene.World, _scene.Bodies));
+        if (snap == Snap.Free)
+        {
+            ramped = Footing.Ramp(print.RimFloors, print.Pose, straight, print.TanHalf, solid);
+            return new CameraPose(straight.Position + Vector3.UnitY * ramped, straight.Rotation);
+        }
+
+        settled = Footing.Settle(print.RimFloors, print.Pose, straight, solid);
         return new CameraPose(straight.Position + Vector3.UnitY * settled, straight.Rotation);
     }
 
@@ -723,7 +734,7 @@ public sealed class InstantCameraGame : Game
     internal void PlacePhoto()
     {
         Photograph print = InHand!;
-        CameraPose pose = HeldPose(out _, out _);
+        CameraPose pose = HeldPose(out _, out _, out _);
         PutDown? before = _down;
 
         // The hole of a photograph that cut out what it shows stays from here on
@@ -1052,6 +1063,7 @@ public sealed class InstantCameraGame : Game
             };
 
             if (_settled != 0) note += _settled < 0 ? ", set down on the ground" : ", lifted onto the ground";
+            if (_ramped != 0f) note += ", a ramp: its floor begins on the ground";
 
             float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
             Hud.Centered(note, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
