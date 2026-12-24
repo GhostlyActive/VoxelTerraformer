@@ -634,12 +634,7 @@ public sealed class VoxelTerrainScene : IDisposable
         {
             // The Sculpt grid is laid out along the world's axes, which a turned body does not share
             _shader.SetGrid(SubVoxels.CellSize, 0f);
-            foreach (VoxelBody body in _bodies)
-            {
-                var reach = new Vector3(body.BoundingRadius);
-                if (frustum.Intersects(body.Position - reach, body.Position + reach))
-                    _bodyRenderer.Draw(body, _shader, frustum, Camera.Position, fogEnd + Chunk.Size);
-            }
+            _bodyRenderer.Draw(_bodies, _shader, frustum, Camera.Position, fogEnd + Chunk.Size);
         }
 
         // The block outline and the brush sphere are an aiming aid, not part of the world: they

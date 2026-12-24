@@ -7,7 +7,7 @@ namespace VoxelEngine.Rendering;
 /// Draws <see cref="GpuMesh"/> parts with the terrain shader bound once for the whole batch.
 /// raylib's DrawMesh sets up shader, matrices, material maps and vertex state on every call, which
 /// at a few thousand chunk sections per frame was a measurable share of the frame. Here a mesh
-/// costs two matrix uniforms and one draw.
+/// costs one draw, and the meshes that share a transform two matrix uniforms between them.
 ///
 /// Matches DrawMesh's matrix conventions exactly: the model matrix is the caller's transform
 /// times rlgl's current transform, so calls inside a PushMatrix block still work.
@@ -34,12 +34,6 @@ public static class MeshDrawer
         _viewProjection = Raymath.MatrixMultiply(Rlgl.GetMatrixModelview(), Rlgl.GetMatrixProjection());
         _rlglTransform = Rlgl.GetMatrixTransform();
         _active = true;
-    }
-
-    public static void Draw(GpuMesh mesh, Matrix4x4 transform)
-    {
-        SetTransform(transform);
-        mesh.Draw();
     }
 
     /// <summary>

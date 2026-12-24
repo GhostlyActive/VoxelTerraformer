@@ -197,14 +197,63 @@ public sealed class VoxelBodyRenderer : IDisposable
     public void Draw(VoxelBody body, TerrainShader shader, Frustum? view, Vector3 eye, float maxDistance)
     {
         Entry entry = EntryFor(body);
-        Matrix4x4 transform = TransformOf(body);
 
         Remesh(body, entry);
 
-        // Smooth terrain carries no face shade either, so a smooth body goes without
-        shader.SetWorldShade(body.WorldShade && _mode != TerrainMode.Smooth);
+        shader.SetWorldShade(WorldShadeOf(body));
         MeshDrawer.Begin(shader.Shader);
-        MeshDrawer.SetTransform(transform);
+        DrawMeshed(body, entry, view, eye, maxDistance);
+        MeshDrawer.End();
+        shader.SetWorldShade(false);
+    }
+
+    /// <summary>
+    /// Draws the bodies that stand in a terrain scene, all in its light: those
+    /// <paramref name="view"/> can see and the fog has not closed over, by the same rule as
+    /// their sub-chunks. The shader is bound once for all of them: bound and unbound for each,
+    /// a few hundred small pieces cost more than the triangles they are made of.
+    /// </summary>
+    public void Draw(IReadOnlyList<VoxelBody> bodies, TerrainShader shader, Frustum view, Vector3 eye, float maxDistance)
+    {
+        bool begun = false;
+        bool shaded = false;
+
+        foreach (VoxelBody body in bodies)
+        {
+            float radius = body.BoundingRadius;
+            float furthest = maxDistance + radius;
+            if (Vector3.DistanceSquared(body.Position, eye) > furthest * furthest) continue;
+
+            var around = new Vector3(radius);
+            if (!view.Intersects(body.Position - around, body.Position + around)) continue;
+
+            Entry entry = EntryFor(body);
+            Remesh(body, entry);
+            if (entry.Meshed.Count == 0) continue;
+
+            bool shade = WorldShadeOf(body);
+            if (!begun || shade != shaded) shader.SetWorldShade(shade);
+            if (!begun) MeshDrawer.Begin(shader.Shader);
+
+            begun = true;
+            shaded = shade;
+
+            DrawMeshed(body, entry, view, eye, maxDistance);
+        }
+
+        if (!begun) return;
+
+        MeshDrawer.End();
+        shader.SetWorldShade(false);
+    }
+
+    /// <summary>Smooth terrain carries no face shade either, so a smooth body goes without</summary>
+    private bool WorldShadeOf(VoxelBody body) => body.WorldShade && _mode != TerrainMode.Smooth;
+
+    /// <summary>Draws a body's meshes with the shader the <see cref="MeshDrawer"/> has bound</summary>
+    private static void DrawMeshed(VoxelBody body, Entry entry, Frustum? view, Vector3 eye, float maxDistance)
+    {
+        MeshDrawer.SetTransform(TransformOf(body));
 
         // A sub-chunk's place in the world, from the corner of the grid and the step per voxel
         Quaternion rotation = body.Rotation;
@@ -232,9 +281,6 @@ public sealed class VoxelBodyRenderer : IDisposable
             foreach (GpuMesh part in entry.Parts[chunk]!)
                 MeshDrawer.Draw(part);
         }
-
-        MeshDrawer.End();
-        shader.SetWorldShade(false);
     }
 
     /// <summary>

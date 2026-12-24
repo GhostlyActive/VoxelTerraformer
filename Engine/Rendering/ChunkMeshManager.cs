@@ -632,11 +632,13 @@ public sealed class ChunkMeshManager : IDisposable
 
             if (DistanceSquaredToColumn(camera, originX, originZ) > maxDistanceSquared) continue;
 
-            // Vertices are in chunk-local metres, so one translation carries every section
-            Matrix4x4 transform = Raymath.MatrixTranslate(originX, 0, originZ);
-
             if (entry.Lod == 0)
             {
+                // Vertices are in chunk-local metres, so one translation carries every section.
+                // It is handed to the shader once for the column, with its first section in
+                // view: a tower is a dozen of them, and each uniform is a call into the driver.
+                bool placed = false;
+
                 for (int section = 0; section < SectionCount; section++)
                 {
                     GpuMesh[]? parts = entry.Sections[section];
@@ -646,7 +648,10 @@ public sealed class ChunkMeshManager : IDisposable
                     var max = min + new Vector3(Chunk.Size, SectionHeight, Chunk.Size);
                     if (!frustum.Intersects(min, max)) continue;
 
-                    DrawParts(parts, transform);
+                    if (!placed) MeshDrawer.SetTransform(Raymath.MatrixTranslate(originX, 0, originZ));
+                    placed = true;
+
+                    DrawParts(parts);
                 }
             }
             else if (entry.Sections[0] is { } parts)
@@ -655,20 +660,22 @@ public sealed class ChunkMeshManager : IDisposable
                 var max = min + new Vector3(Chunk.Size, _height, Chunk.Size);
                 if (!frustum.Intersects(min, max)) continue;
 
-                DrawParts(parts, transform);
+                MeshDrawer.SetTransform(Raymath.MatrixTranslate(originX, 0, originZ));
+                DrawParts(parts);
             }
         }
 
         MeshDrawer.End();
     }
 
-    private void DrawParts(GpuMesh[] parts, Matrix4x4 transform)
+    /// <summary>Draws a section's parts with the transform the shader holds, which is its column's</summary>
+    private void DrawParts(GpuMesh[] parts)
     {
         VisibleSections++;
 
         foreach (GpuMesh part in parts)
         {
-            MeshDrawer.Draw(part, transform);
+            MeshDrawer.Draw(part);
             DrawCalls++;
         }
     }
