@@ -148,6 +148,9 @@ The world has no edge. It is divided into columns of 32 × 32 blocks, called chu
 | `C`, in a car                   | Look from behind the car, or from its roof                                                       |
 | `T`                             | Go to another random place in the city                                                           |
 | `N`                             | Night, and day again                                                                             |
+| `H`                             | Show all keys, and which of them work at the moment                                              |
+
+The line at the top of the screen names what can be done right now, and next to your photos you see what the camera is set to.
 
 The letters are those of an American keyboard. On a German one, `Y` and `Z` are swapped.
 

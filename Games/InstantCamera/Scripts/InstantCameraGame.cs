@@ -142,6 +142,9 @@ public sealed class InstantCameraGame : Game
     /// <summary>A print held nearly straight goes down straight; off, it goes down exactly as held</summary>
     private bool _snapping = true;
 
+    /// <summary>The list of all keys lies over the view</summary>
+    private bool _allKeys;
+
     /// <summary>How the raised print is straightened right now, for the note under it</summary>
     private Snap _snap;
 
@@ -161,22 +164,7 @@ public sealed class InstantCameraGame : Game
 
     public override Camera3D Camera => _scene.Camera;
 
-    public override IReadOnlyList<string> ControlHints => new[]
-    {
-        "WASD + mouse: walk and look, Shift sprints, Space jumps, hold it for the jetpack",
-        "Hold LMB: raise the camera to the eye and aim | let go: take the photograph",
-        "RMB: raise the print, RMB again: lower it | LMB while raised: put it down | Q/E: turn it",
-        "Wheel, or two fingers on a trackpad: how deep the photograph reaches, from 4 m to 1 km",
-        "F: put prints down straight when they are held nearly straight, or exactly as held",
-        "X: photographs cut out what they show and take it along, or copy it and leave it there",
-        "Arrow keys: move the print just put down by a block, Shift with up and down: away and closer",
-        "R: take back the print just put down, or put back what the last photograph cut out",
-        "1 to 5, or Tab: which of the prints in the pocket is in the hand",
-        "E next to a car: get in. WASD drive, Space is the handbrake, C looks from behind or from the roof, E gets out",
-        "T: off to another random place in the city | N: night, and day again",
-        "G: godmode | M: tuning | F3: debug",
-        "K: record to the desktop | ESC settings: video size, in-game text",
-    };
+    public override IReadOnlyList<string> ControlHints => Controls.ForMenu();
 
     public override void Load()
     {
@@ -379,6 +367,8 @@ public sealed class InstantCameraGame : Game
                 _snapping = !_snapping;
                 Context.ShowStatus(_snapping ? "Snapping on: a print held nearly straight goes down straight" : "Snapping off: a print goes down exactly as it is held");
             }
+
+            if (Raylib.IsKeyPressed(KeyboardKey.H)) _allKeys = !_allKeys;
 
             if (Raylib.IsKeyPressed(KeyboardKey.X))
             {
@@ -1008,41 +998,53 @@ public sealed class InstantCameraGame : Game
         Context.ShowStatus(_scene.Godmode ? "Godmode on: fly with WASD, Space up, Ctrl down" : "Godmode off");
     }
 
+    /// <summary>What the keys depend on at this moment, for what the screen says about them</summary>
+    private Situation Now() => new()
+    {
+        Aiming = _aiming,
+        Cutting = _cutting,
+        Prints = _prints.Count,
+        PrintRaised = _printRaised,
+        PrintArrived = _hands.PrintUp,
+        Developed = InHand?.Ready ?? false,
+        PutDown = _down != null,
+        StayedNear = _stayedNear,
+        JustPut = _sincePut < PutHintSeconds,
+        CutOut = _cut != null,
+        JustCut = _sinceCut < PutHintSeconds,
+        AtTheWheel = _driving.AtTheWheel,
+        CarDrives = _driving.CarDrives,
+        CarInReach = _driving.InReach() != null,
+        Godmode = _scene.Godmode,
+        TuningOpen = Context.Tuning.IsOpen,
+    };
+
     public override void DrawHud()
     {
-        // Black on the day's sky, and on the night's something that can be read
-        bool dark = _scene.DayNight.Daylight01 < 0.45f;
-        Color ink = dark ? Color.RayWhite : Color.Black;
-        Color aside = dark ? Color.SkyBlue : Color.DarkBlue;
+        Situation now = Now();
+        int middle = Context.ScreenWidth / 2;
 
-        Hud.Text("Hold LMB aim, let go to shoot | RMB raise or lower the print, LMB put it down, Q/E turn it | Wheel depth", 10, 40, 20, ink);
-        Hud.Text($"Arrows move the print just put down, R takes it back | 1-5 or Tab pick a print | F snapping | X {(_cutting ? "cutting out" : "copying")}", 10, 65, 20, ink);
-        Hud.Text(_driving.AtTheWheel
-            ? "WASD drive | Space handbrake | C view | E get out | T somewhere else | N night | K record | M tuning"
-            : "E get into a car | T somewhere else | N night | G godmode | Space jetpack | K record | F3 debug | M tuning | ESC menu", 10, 90, 20, ink);
+        // What can be done right now, top left; with F3 the host's frame times stand over it and the game's own under it
+        KeyHints.Draw(Controls.Line(now), 16, 44, 20);
 
         if (Context.DebugOverlay)
         {
-            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {KeptBytes / (1024f * 1024f):0.0} MB", 10, 115, 20, aside);
-            Hud.Text($"Cars {_cars.Report}", 10, 140, 20, aside);
+            // Dark blue on the day's sky, and on the night's something that can be read
+            Color aside = _scene.DayNight.Daylight01 < 0.45f ? Color.SkyBlue : Color.DarkBlue;
+
+            Hud.Text($"Pieces {PieceReport()} | Photo {(InHand is { } held ? $"{held.Depth:0} m" : "none")} | Kept to take back {KeptBytes / (1024f * 1024f):0.0} MB", 10, 80, 20, aside);
+            Hud.Text($"Cars {_cars.Report}", 10, 105, 20, aside);
         }
 
         if (_driving.AtTheWheel) DrawSpeed();
 
         DrawPocket();
 
-        // Right after a print was put down or something was cut out: what can still be done about it
-        if (_down != null && _sincePut < PutHintSeconds && !_printRaised && !_hands.CameraUp)
-            Hud.Centered(_stayedNear ? "Arrow keys move it by a block, Shift for away and closer | R takes it back" : "R takes it back", Context.ScreenWidth / 2, Context.ScreenHeight - 100, 16);
-        else if (_cut != null && _sinceCut < PutHintSeconds && !_printRaised && !_hands.CameraUp)
-            Hud.Centered("Cut out: the photograph has it now | R puts it back", Context.ScreenWidth / 2, Context.ScreenHeight - 100, 16);
-
         // Looking through the viewfinder, the frame is the aim; otherwise the crosshair is
         if (_hands.CameraUp)
         {
-            float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
             string depth = $"depth {Photograph.Reach(_scene, _scene.Camera, TanHalf(), _depth):0} m";
-            Hud.Centered(_cutting ? depth + " | cuts out what it shows" : depth, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
+            KeyHints.DrawNote(_cutting ? depth + " | cuts out what it shows" : depth, middle, UnderTheFrame(), 16);
         }
         else if (!_printRaised)
         {
@@ -1050,7 +1052,9 @@ public sealed class InstantCameraGame : Game
             if (!_driving.AtTheWheel)
             {
                 Hud.Crosshair(Context.ScreenWidth, Context.ScreenHeight);
-                if (_driving.InReach() != null) Hud.Centered("E: get in", Context.ScreenWidth / 2, Context.ScreenHeight / 2 + 26, 16);
+
+                if (Controls.GetIn.Works(now))
+                    KeyHints.DrawCentred(new[] { new LinePart(Controls.GetIn, Controls.GetIn.Keys, Controls.GetIn.Short!(now)) }, middle, Context.ScreenHeight / 2 + 26, 16);
             }
         }
         else if (_hands.PrintUp)
@@ -1060,15 +1064,31 @@ public sealed class InstantCameraGame : Game
             {
                 Snap.Square => "straight: block on block",
                 Snap.Level => "level",
-                _ => _snapping ? "as held" : "as held (F: snapping is off)",
+                _ => _snapping ? "as held" : $"as held ({Controls.Snap.Keys}: snapping is off)",
             };
 
             if (_settled != 0) note += _settled < 0 ? ", set down on the ground" : ", lifted onto the ground";
             if (_ramped != 0f) note += ", a ramp: its floor begins on the ground";
 
-            float frameBottom = Context.ScreenHeight * (0.5f + FrameShare * 0.5f);
-            Hud.Centered(note, Context.ScreenWidth / 2, (int)frameBottom + 10, 16);
+            KeyHints.DrawNote(note, middle, UnderTheFrame(), 16);
         }
+
+        if (_allKeys) KeyHints.DrawAll(now, Context.ScreenWidth, Context.ScreenHeight);
+    }
+
+    /// <summary>
+    /// Where the word under the viewfinder's frame or under a raised print stands: right under
+    /// it, unless that is where the host writes its status line, which in a window 720 high
+    /// it is. Then it stands under that line, so that neither is written over the other.
+    /// </summary>
+    private int UnderTheFrame()
+    {
+        const int noteHigh = 16;
+        int statusTop = Context.ScreenHeight - 130;
+        int statusBottom = statusTop + 20;
+
+        int y = (int)(Context.ScreenHeight * (0.5f + FrameShare * 0.5f)) + 10;
+        return y + noteHigh > statusTop && y < statusBottom ? statusBottom + 6 : y;
     }
 
     /// <summary>How fast the car goes, in the corner where nothing else is; in reverse it says so</summary>
@@ -1080,17 +1100,31 @@ public sealed class InstantCameraGame : Game
         Hud.Text(text, Context.ScreenWidth - 24 - Raylib.MeasureText(text, 30), Context.ScreenHeight - 60, 30);
     }
 
-    /// <summary>The prints in the pocket along the bottom, small, with the key that picks each; the one in the hand is marked</summary>
+    /// <summary>
+    /// The prints in the pocket along the bottom, small, with the key that picks each; the one
+    /// in the hand is marked, and a place that is free is an empty frame. Beside them, what
+    /// the camera is set to.
+    /// </summary>
     private void DrawPocket()
     {
         const int size = 54;
         const int gap = 8;
+        const int left = 12;
         int y = Context.ScreenHeight - 44 - size;
 
-        for (int slot = 0; slot < _prints.Count; slot++)
+        for (int slot = 0; slot < Math.Max(_prints.Count, PocketSize); slot++)
         {
+            int x = left + slot * (size + gap);
+
+            if (slot >= _prints.Count)
+            {
+                // Dark behind the frame: on bright ground by day the frame alone is not seen
+                Raylib.DrawRectangle(x - 3, y - 3, size + 6, size + 12, new Color(10, 14, 22, 90));
+                Raylib.DrawRectangleLines(x - 3, y - 3, size + 6, size + 12, new Color(246, 244, 236, 110));
+                continue;
+            }
+
             Photograph print = _prints[slot];
-            int x = 12 + slot * (size + gap);
             bool inHand = slot == _inHand;
 
             Raylib.DrawRectangle(x - 3, y - 3, size + 6, size + 12, inHand ? Hud.Accent : new Color(246, 244, 236, 230));
@@ -1102,6 +1136,10 @@ public sealed class InstantCameraGame : Game
 
             Raylib.DrawText((slot + 1).ToString(), x + size / 2 - 3, y + size - 1, 10, Color.Black);
         }
+
+        // To the right of a sixth print, which a print that is taken back into a full pocket makes,
+        // and level with the lower half of the prints: over it is where the word under the frame stands
+        KeyHints.Draw(Controls.State(_cutting, _depth, _snapping), left + (PocketSize + 1) * (size + gap) + gap, y + 34, 16);
     }
 
     public override string DebugReport()
