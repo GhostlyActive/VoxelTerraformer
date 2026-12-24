@@ -42,6 +42,13 @@ public sealed partial class VoxelBody
     private readonly byte[] _uniform;
     private int _allocatedParts;
 
+    // The sub-chunks that hold something or ever did, as a box counted in sub-chunks. A piece
+    // of terrain fills a few of the thousands its grid has, and whoever asks what a volume
+    // reaches of it need not go through the rest. It only ever grows: a body that was cut
+    // down keeps the box of what it was, which is never too small.
+    private (int X, int Y, int Z) _heldLow = (int.MaxValue, int.MaxValue, int.MaxValue);
+    private (int X, int Y, int Z) _heldHigh = (int.MinValue, int.MinValue, int.MinValue);
+
     // Shaped voxels: the fields by the voxel's index in the whole grid, and how many each
     // sub-chunk holds, so one without any is told at a glance
     private readonly Dictionary<int, byte[]> _refinements = new();
@@ -619,6 +626,7 @@ public sealed partial class VoxelBody
             body._uniform[part] = taken.Uniform;
             if (taken.Blocks != null) body._allocatedParts++;
 
+            body.Holds(part);
             body.Compact(part);
         }
 
@@ -827,11 +835,17 @@ public sealed partial class VoxelBody
     /// </summary>
     private void ForEachPartIn(FrustumVolume volume, PartInVolume visit, float beyond = 0f)
     {
-        // A body the volume does not come near is not worth walking through
-        float around = BoundingRadius + beyond * VoxelScale;
-        if (volume.SignedDistance(Position) < -around) return;
-        Vector3 nearest = Vector3.Clamp(Position, volume.Bounds.Min, volume.Bounds.Max);
-        if (Vector3.DistanceSquared(nearest, Position) > around * around) return;
+        // A body the volume does not come near is not worth walking through: what counts is
+        // the ball around the sub-chunks that hold something, not the one around its grid,
+        // which for a long piece of terrain is many times that
+        Vector3 low = new Vector3(_heldLow.X, _heldLow.Y, _heldLow.Z) * ChunkSize;
+        Vector3 high = new Vector3(_heldHigh.X + 1, _heldHigh.Y + 1, _heldHigh.Z + 1) * ChunkSize;
+        Vector3 middle = ToWorld((low + high) * 0.5f);
+        float around = (Vector3.Distance(low, high) * 0.5f + beyond) * VoxelScale;
+
+        if (volume.SignedDistance(middle) < -around) return;
+        Vector3 nearest = Vector3.Clamp(middle, volume.Bounds.Min, volume.Bounds.Max);
+        if (Vector3.DistanceSquared(nearest, middle) > around * around) return;
 
         (Vector3 min, Vector3 max) = LocalBounds(volume.Corners);
 
@@ -847,9 +861,13 @@ public sealed partial class VoxelBody
         float margin = (VolumeCut.HalfDiagonal + beyond) * VoxelScale;
         Span<float> scratch = stackalloc float[RowCutter.ScratchLength];
 
-        for (int chunkY = (int)min.Y >> ChunkShift; chunkY <= (int)max.Y >> ChunkShift; chunkY++)
-        for (int chunkZ = (int)min.Z >> ChunkShift; chunkZ <= (int)max.Z >> ChunkShift; chunkZ++)
-        for (int chunkX = (int)min.X >> ChunkShift; chunkX <= (int)max.X >> ChunkShift; chunkX++)
+        (int fromX, int toX) = (Math.Max((int)min.X >> ChunkShift, _heldLow.X), Math.Min((int)max.X >> ChunkShift, _heldHigh.X));
+        (int fromY, int toY) = (Math.Max((int)min.Y >> ChunkShift, _heldLow.Y), Math.Min((int)max.Y >> ChunkShift, _heldHigh.Y));
+        (int fromZ, int toZ) = (Math.Max((int)min.Z >> ChunkShift, _heldLow.Z), Math.Min((int)max.Z >> ChunkShift, _heldHigh.Z));
+
+        for (int chunkY = fromY; chunkY <= toY; chunkY++)
+        for (int chunkZ = fromZ; chunkZ <= toZ; chunkZ++)
+        for (int chunkX = fromX; chunkX <= toX; chunkX++)
         {
             int part = chunkX + _chunksPerAxis * (chunkZ + _chunksPerAxis * chunkY);
             if (_parts[part] == null && !BlockRegistry.IsSolid(_uniform[part])) continue;
@@ -1159,7 +1177,19 @@ public sealed partial class VoxelBody
 
         _parts[part] = blocks;
         _allocatedParts++;
+        Holds(part);
         return blocks;
+    }
+
+    /// <summary>A sub-chunk comes to hold something: the box of those that do takes it in</summary>
+    private void Holds(int part)
+    {
+        int x = part % _chunksPerAxis;
+        int z = part / _chunksPerAxis % _chunksPerAxis;
+        int y = part / (_chunksPerAxis * _chunksPerAxis);
+
+        _heldLow = (Math.Min(_heldLow.X, x), Math.Min(_heldLow.Y, y), Math.Min(_heldLow.Z, z));
+        _heldHigh = (Math.Max(_heldHigh.X, x), Math.Max(_heldHigh.Y, y), Math.Max(_heldHigh.Z, z));
     }
 
     /// <summary>Lets go of a sub-chunk's array once every block in it is the same</summary>

@@ -18,13 +18,17 @@ public sealed partial class VoxelBody
         var low = new Vector3(float.MaxValue);
         var high = new Vector3(float.MinValue);
 
-        for (int part = 0; part < _parts.Length; part++)
+        // Only where anything ever was: of a long piece's grid that is a small corner
+        for (int chunkY = _heldLow.Y; chunkY <= _heldHigh.Y; chunkY++)
+        for (int chunkZ = _heldLow.Z; chunkZ <= _heldHigh.Z; chunkZ++)
+        for (int chunkX = _heldLow.X; chunkX <= _heldHigh.X; chunkX++)
         {
+            int part = chunkX + _chunksPerAxis * (chunkZ + _chunksPerAxis * chunkY);
             if (_parts[part] == null && !BlockRegistry.IsSolid(_uniform[part])) continue;
 
-            (int x, int y, int z) = ChunkOrigin(part);
-            low = Vector3.Min(low, new Vector3(x, y, z));
-            high = Vector3.Max(high, new Vector3(x + ChunkSize, y + ChunkSize, z + ChunkSize));
+            var corner = new Vector3(chunkX, chunkY, chunkZ) * ChunkSize;
+            low = Vector3.Min(low, corner);
+            high = Vector3.Max(high, corner + new Vector3(ChunkSize));
         }
 
         if (low.X > high.X) return (Position, Position);
