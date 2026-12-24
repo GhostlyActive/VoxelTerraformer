@@ -997,4 +997,574 @@ public class FallingTests
         Assert.Equal(0, yard.Falling.Count);
         Assert.Empty(yard.Landings);
     }
+
+    // --- What is too small to be seen falling ---
+
+    /// <summary>
+    /// A post well away from the tower with thirty blocks on top of it, cut through under them
+    /// by a thin level frame: the top and the block of the post the cut leaves under it come
+    /// loose, thirty-one blocks in all
+    /// </summary>
+    private static Photograph.Hole CutAPostUnderItsTop(Yard yard)
+    {
+        for (int y = Ground; y < Ground + 4; y++) yard.World.SetBlock(48, y, 60, BlockRegistry.Stone);
+
+        for (int top = 0; top < 30; top++)
+            yard.World.SetBlock(48 + top % 2, Ground + 4 + top / 4, 60 + top / 2 % 2, BlockRegistry.Stone);
+
+        CameraPose pose = CameraPose.FromLook(new Vector3(8f, Ground + 2.3f, 60.5f), Vector3.UnitX, Vector3.UnitY);
+        return Photograph.Hole.Carve(yard, FrustumVolume.FromPose(pose, 0.6f, 0.012f, Near, 100f), preciseReach: 5f);
+    }
+
+    [Fact]
+    public void TheFurtherOffTheMoreAPartNeedsToFall()
+    {
+        Assert.Equal(Falling.FewestToFall, Falling.FewestAt(0f));
+        Assert.Equal(Falling.FewestToFall, Falling.FewestAt(2f * Falling.SeenFallingWithin));
+        Assert.Equal(27, Falling.FewestAt(3f * Falling.SeenFallingWithin));
+        Assert.Equal(1000, Falling.FewestAt(10f * Falling.SeenFallingWithin));
+        Assert.True(Falling.FewestAt(float.MaxValue) > 1_000_000);
+    }
+
+    [Theory]
+    [InlineData(0f, true, false)]
+    [InlineData(120f, true, false)]
+    [InlineData(135f, false, true)]
+    [InlineData(400f, false, false)]
+    public void WhatIsTooSmallToBeSeenFallingFromWhereTheEyeIsCrumbles(float metresOff, bool falls, bool crumbs)
+    {
+        using var yard = new Yard();
+        Photograph.Hole hole = CutAPostUnderItsTop(yard);
+
+        // Thirty-one blocks are seen falling from up to a hundred and twenty-five metres, measured
+        // from the nearest of them: from this side the middle of the cube they lie in is twelve further
+        yard.Falling.Eye = new Vector3(48.5f, Ground + 6.5f, 61.5f + metresOff);
+        yard.Falling.CutOut(hole);
+        yard.Settle();
+
+        // Either way the top is gone from where it hung
+        Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(48, Ground + 4, 60));
+        Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(49, Ground + 10, 61));
+        Assert.Equal(BlockRegistry.Stone, yard.World.GetBlock(48, Ground + 1, 60));
+
+        if (falls)
+        {
+            Assert.Equal(31, Assert.Single(yard.All).CountSolid());
+            Assert.Single(yard.Landings);
+            Assert.Empty(yard.Crumbs);
+        }
+        else
+        {
+            // No body: and crumbs only where they would be seen
+            Assert.Empty(yard.All);
+            Assert.Empty(yard.Landings);
+            Assert.Equal(crumbs, yard.Crumbs.Count > 0);
+        }
+
+        // Put back, the top is in the world again from however far it was seen
+        yard.Falling.Undo(hole);
+        hole.Fill();
+        yard.Falling.FilledIn(hole);
+        yard.Settle();
+
+        Assert.Empty(yard.All);
+        Assert.Equal(BlockRegistry.Stone, yard.World.GetBlock(48, Ground + 4, 60));
+        Assert.Equal(BlockRegistry.Stone, yard.World.GetBlock(49, Ground + 10, 61));
+    }
+
+    [Theory]
+    [InlineData(300f, true)]
+    [InlineData(700f, false)]
+    public void TheTopOfATowerFallsFromFarOffAndOnlyFromVeryFarItDoesNot(float metresOff, bool falls)
+    {
+        using var yard = new Yard();
+
+        // Some eight hundred blocks above the cut: worth a body from four hundred metres, not from seven hundred
+        yard.Falling.Eye = new Vector3(32f, Ground + 24f, 14f + metresOff);
+        Cut(yard, ThroughTheTower());
+        yard.Settle();
+
+        Assert.Equal(falls ? 1 : 0, yard.All.Count);
+        Assert.Equal(falls ? 1 : 0, yard.Landings.Count);
+        Assert.Empty(yard.Crumbs);
+
+        for (int y = Ground + 18; y < Ground + 30; y++)
+            Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(30, y, 12));
+    }
+
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    public void WhatACutLeavesOfAPieceGoesWithTheBitsWhenItIsOnlyAFewVoxels(int wide, bool stays)
+    {
+        using var yard = new Yard();
+
+        // A flat piece on the ground, four rows deep, put there long ago
+        VoxelBody flat = Slab(76, Ground, 42, wide, 1, 4);
+        yard.AddBody(flat);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { flat }, Array.Empty<VoxelBody>()), new[] { flat });
+        yard.Settle();
+
+        // A narrow frame along it takes its two middle rows and leaves a row on either side:
+        // they lie on the ground as before, twice three voxels or twice four
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 44f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Cut(yard, FrustumVolume.FromPose(pose, 0.07f, 0.03f, Near, 40f));
+        Assert.Same(flat, Assert.Single(hole.Cut));
+        Assert.False(flat.IsSolidAt(new Vector3(77.5f, Ground + 0.5f, 43.5f)));
+        Assert.False(flat.IsSolidAt(new Vector3(77.5f, Ground + 0.5f, 44.5f)));
+        Assert.True(flat.IsSolidAt(new Vector3(77.5f, Ground + 0.5f, 42.3f)));
+        Assert.True(flat.IsSolidAt(new Vector3(77.5f, Ground + 0.5f, 45.7f)));
+
+        yard.Settle();
+
+        Assert.Empty(yard.Landings);
+        Assert.Equal(stays, yard.All.Contains(flat));
+        Assert.Equal(stays, yard.Falling.Has(flat));
+        Assert.Equal(stays, yard.Crumbs.Count == 0);
+
+        // Put back, the piece is whole and where it lay, and stays there
+        yard.Falling.Undo(hole);
+        hole.Fill();
+        yard.Falling.FilledIn(hole);
+        yard.Settle();
+
+        Assert.Same(flat, Assert.Single(yard.All));
+        Assert.True(yard.Falling.Has(flat));
+        Assert.Equal(4 * wide, flat.CountSolid());
+        Assert.Equal(Ground, Floor(flat), 4);
+    }
+
+    [Theory]
+    [InlineData(0f, true)]
+    [InlineData(300f, false)]
+    public void APartOfAPieceIsMeasuredFromTheEyeLikeBlocksOfTheWorld(float metresOff, bool falls)
+    {
+        using var yard = new Yard();
+
+        // A pillar on the ground with twelve voxels hanging in the air beside it, in one grid
+        VoxelBody both = Slab(76, Ground, 42, 3, 9, 3);
+        Fill(both, 8, 12, 0, 3, 1, 4);
+
+        yard.Falling.Eye = new Vector3(85.5f + metresOff, Ground + 12.5f, 44f);
+        Put(yard, Ground + 7.5f, both);
+        yard.Settle();
+
+        // Gone from the pillar's grid either way: as a piece of its own, or as nothing
+        Assert.Equal(3 * 9 * 3, both.CountSolid());
+        Assert.Equal(falls ? 2 : 1, yard.All.Count);
+        Assert.Equal(falls ? 1 : 0, yard.Landings.Count);
+    }
+
+    [Fact]
+    public void APieceTheCameraTookWholeIsLetGoOfOnceAndIsBackWhenItIsPutBack()
+    {
+        using var yard = new Yard();
+
+        VoxelBody flat = Lying(yard, Slab(76, Ground, 42, 3, 1, 2));
+        yard.Settle();
+
+        // A frame takes all of it, with room to spare on every side
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 43f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Cut(yard, FrustumVolume.FromPose(pose, 0.1f, 0.05f, Near, 40f));
+        Assert.True(flat.IsEmpty);
+
+        yard.Settle();
+
+        Assert.Empty(yard.All);
+        Assert.Empty(yard.Crumbs);
+        Assert.Single(yard.LetGoOf, body => body == flat);
+
+        yard.Falling.Undo(hole);
+        hole.Fill();
+        yard.Falling.FilledIn(hole);
+        yard.Settle();
+
+        Assert.Same(flat, Assert.Single(yard.All));
+        Assert.Equal(6, flat.CountSolid());
+    }
+
+    [Fact]
+    public void WhatACutLeftOfAPieceIsNotForgottenWhenTheCameraActsAgainAtOnce()
+    {
+        using var yard = new Yard();
+
+        VoxelBody flat = Slab(76, Ground, 42, 3, 1, 4);
+        yard.AddBody(flat);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { flat }, Array.Empty<VoxelBody>()), new[] { flat });
+        yard.Settle();
+
+        // The cut that leaves two rows of it, and before anything is looked at, another through the tower
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 44f), Vector3.UnitX, Vector3.UnitY);
+        Cut(yard, FrustumVolume.FromPose(pose, 0.07f, 0.03f, Near, 40f));
+        Cut(yard, ThroughTheTower());
+        yard.Settle();
+
+        // The tower's top came down, and the two rows went all the same
+        Assert.Equal("loose", Assert.Single(yard.All).Name);
+        Assert.False(yard.Falling.Has(flat));
+    }
+
+    [Fact]
+    public void APrintThatIsPutDownLeavesNoMoreOfAPieceThanACutDoes()
+    {
+        using var yard = new Yard();
+
+        VoxelBody flat = Slab(76, Ground, 42, 3, 1, 4);
+        yard.AddBody(flat);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { flat }, Array.Empty<VoxelBody>()), new[] { flat });
+        yard.Settle();
+
+        // A print of nothing, put down along the piece through the same narrow frame
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 44f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Placement placement = Photograph.Placement.Put(yard, Array.Empty<VoxelBody>(), pose, pose, 0.07f, Near, 40f, Reach);
+        yard.Falling.Placed(placement, Array.Empty<VoxelBody>());
+        yard.Settle();
+
+        Assert.Empty(yard.All);
+        Assert.False(yard.Falling.Has(flat));
+
+        // Taken back, the piece is whole
+        yard.Falling.Undo(placement);
+        placement.TakeBack();
+        yard.Falling.TakenBack(placement);
+        yard.Settle();
+
+        Assert.Same(flat, Assert.Single(yard.All));
+        Assert.Equal(12, flat.CountSolid());
+    }
+
+    [Fact]
+    public void ASmallPieceThatWasCutIsItselfAgainWhenTheCutIsPutBack()
+    {
+        using var yard = new Yard();
+
+        // Four voxels on the ground: fewer than fall, but a piece all the same, as a print of four voxels is
+        VoxelBody small = Slab(76, Ground, 42, 1, 1, 4);
+        yard.AddBody(small);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { small }, Array.Empty<VoxelBody>()), new[] { small });
+        yard.Settle();
+        Assert.Same(small, Assert.Single(yard.All));
+
+        // A cut takes its middle, and what is left goes
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 44f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Cut(yard, FrustumVolume.FromPose(pose, 0.07f, 0.03f, Near, 40f));
+        yard.Settle();
+        Assert.Empty(yard.All);
+
+        // Put back, it is the piece it was, and being small is no reason for it to go
+        yard.Falling.Undo(hole);
+        hole.Fill();
+        yard.Falling.FilledIn(hole);
+        yard.Settle();
+
+        Assert.Same(small, Assert.Single(yard.All));
+        Assert.True(yard.Falling.Has(small));
+        Assert.Equal(4, small.CountSolid());
+    }
+
+    // --- Looking ahead ---
+
+    [Fact]
+    public void APieceLandsOnOneThatCameToRestUnderItWhileItFell()
+    {
+        using var yard = new Yard();
+
+        // Both come loose together, the small one half a metre over the large one. The large
+        // one is down after a metre, in the stretch the small one has already seen to be free.
+        VoxelBody lower = Slab(76, Ground + 1, 42, 6, 2, 6);
+        VoxelBody upper = Slab(78, Ground + 4, 44, 2, 2, 2);
+        upper.Position -= Vector3.UnitY * 0.5f;
+        Put(yard, Ground + 30f, lower, upper);
+
+        yard.Settle();
+
+        Assert.Equal(Ground, Floor(lower), 4);
+        Assert.Equal(Ground + 2f, Floor(upper), 4);
+        Assert.Equal(2, yard.Landings.Count);
+    }
+
+    /// <summary>
+    /// Lets go of a piece that hangs not two metres over what is below it, and waits until it
+    /// is on its way: it looked down once, saw what it will come down on, and has no reason
+    /// of its own to look again before it is there
+    /// </summary>
+    private static void LetGoJustOver(Yard yard, VoxelBody piece)
+    {
+        piece.Position -= Vector3.UnitY * 0.1f;
+        Put(yard, Ground + 70f, piece);
+
+        for (int frame = 0; frame < 600 && !yard.Falling.IsFalling(piece); frame++) yard.Run(1);
+        yard.Run(1);
+
+        Assert.True(yard.Falling.IsFalling(piece));
+    }
+
+    /// <summary>A piece that lies on the ground, put there long ago</summary>
+    private static VoxelBody Lying(Yard yard, VoxelBody piece)
+    {
+        yard.AddBody(piece);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { piece }, Array.Empty<VoxelBody>()), new[] { piece });
+        return piece;
+    }
+
+    [Fact]
+    public void APieceLetGoOfJustOverAnotherLandsOnIt()
+    {
+        using var yard = new Yard();
+
+        // Three rows on the ground that are the top three of their grid: nothing of the grid is over them
+        var lower = new VoxelBody("slab", 32, 1f) { Position = new Vector3(76f, Ground - 29f, 42f) + new Vector3(16f) };
+        Fill(lower, 0, 29, 0, 6, 3, 6);
+        Lying(yard, lower);
+        yard.Settle();
+        Assert.Empty(yard.Loosened);
+
+        VoxelBody upper = Slab(78, Ground + 5, 44, 2, 2, 2);
+        LetGoJustOver(yard, upper);
+        yard.Settle();
+
+        Assert.Equal(Ground + 3f, Floor(upper), 4);
+        Assert.Equal(1.9f, Assert.Single(yard.Landings).Fell, 2);
+    }
+
+    [Fact]
+    public void APieceFallsOnWhenWhatItWasAboutToLandOnIsTakenAway()
+    {
+        using var yard = new Yard();
+
+        VoxelBody lower = Lying(yard, Slab(76, Ground, 42, 6, 3, 6));
+        yard.Settle();
+
+        VoxelBody upper = Slab(78, Ground + 5, 44, 2, 2, 2);
+        LetGoJustOver(yard, upper);
+
+        yard.Falling.Release(lower);
+        yard.RemoveBody(lower);
+        yard.Settle();
+
+        Assert.Equal(Ground, Floor(upper), 4);
+    }
+
+    [Fact]
+    public void APieceFallsOnWhenTheGroundItWasAboutToLandOnIsTakenAway()
+    {
+        using var yard = new Yard();
+
+        VoxelBody slab = Slab(30, Ground + 32, 12, 4, 2, 4);
+        LetGoJustOver(yard, slab);
+
+        // The tower loses its five top rows under it
+        for (int y = Ground + 25; y < Ground + 30; y++)
+        for (int z = 10; z < 18; z++)
+        for (int x = 28; x < 36; x++)
+            yard.World.SetBlock(x, y, z, BlockRegistry.Air);
+
+        yard.Settle();
+
+        Assert.Equal(Ground + 25f, Floor(slab), 4);
+    }
+
+    [Fact]
+    public void APieceComesDownOnABlockThatIsPutUnderItWhileItFalls()
+    {
+        using var yard = new Yard();
+
+        VoxelBody slab = Slab(76, Ground + 2, 42, 4, 2, 4);
+        LetGoJustOver(yard, slab);
+
+        yard.World.SetBlock(77, Ground, 43, BlockRegistry.Stone);
+        yard.Settle();
+
+        Assert.Equal(Ground + 1f, Floor(slab), 4);
+    }
+
+    [Fact]
+    public void APieceComesDownOnAPieceThatIsPutUnderItWhileItFalls()
+    {
+        using var yard = new Yard();
+
+        // A hundred metres off, a post with a heavy top
+        for (int y = Ground; y < Ground + 3; y++) yard.World.SetBlock(150, y, 60, BlockRegistry.Stone);
+        for (int top = 0; top < 40; top++) yard.World.SetBlock(150 + top % 2, Ground + 3 + top / 4, 60 + top / 2 % 2, BlockRegistry.Stone);
+
+        VoxelBody slab = Slab(76, Ground + 2, 42, 4, 2, 4);
+        LetGoJustOver(yard, slab);
+
+        // A piece is put under it, and with the same breath the far post is cut from under its
+        // top. Until that top is meshed nothing is let go of, and that is longer than the slab
+        // needs to come down: it has to see the piece below it without waiting for that.
+        yard.MeshFrames = 25;
+        CameraPose pose = CameraPose.FromLook(new Vector3(100f, Ground + 1.8f, 60.5f), Vector3.UnitX, Vector3.UnitY);
+        yard.Falling.CutOut(Photograph.Hole.Carve(yard, FrustumVolume.FromPose(pose, 0.1f, 0.02f, Near, 60f), preciseReach: 10f));
+
+        VoxelBody flat = Lying(yard, Slab(76, Ground, 42, 4, 1, 4));
+        yard.Settle();
+
+        Assert.Equal(Ground, Floor(flat), 4);
+        Assert.Equal(Ground + 1f, Floor(slab), 4);
+        Assert.Contains(yard.All, body => body.Name == "loose");
+    }
+
+    [Fact]
+    public void ALongFrameDoesNotCarryAPieceThroughWhatItLandsOn()
+    {
+        using var yard = new Yard();
+
+        VoxelBody lower = Slab(76, Ground, 42, 6, 3, 6);
+        yard.AddBody(lower);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { lower }, Array.Empty<VoxelBody>()), new[] { lower });
+        yard.Settle();
+
+        VoxelBody upper = Slab(78, Ground + 40, 44, 2, 2, 2);
+        Put(yard, Ground + 41f, upper);
+
+        // Half a second to a frame: metres at a time, and the last of them more than the piece is high
+        for (int frame = 0; frame < 400 && yard.Falling.Busy; frame++) yard.Falling.Update(0.5f, Gravity);
+
+        Assert.False(yard.Falling.Busy);
+        Assert.Equal(Ground + 3f, Floor(upper), 4);
+    }
+
+    [Fact]
+    public void APieceComesDownOnTheSlopeOfOneThatLiesTilted()
+    {
+        using var yard = new Yard();
+
+        // A thick slab, tipped up at one end and sunk into the ground at the other, which holds
+        // it: the middle of its top is a metre over the ground
+        VoxelBody slope = Slab(70, Ground - 2, 38, 12, 4, 12);
+        slope.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.3f);
+        slope.Position += new Vector3(80f, Ground + 1f, 44f) - slope.ToWorld(new Vector3(6f, 4f, 6f));
+        yard.AddBody(slope);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { slope }, Array.Empty<VoxelBody>()), new[] { slope });
+        yard.Settle();
+        Assert.Empty(yard.Loosened);
+
+        // Over its upper half, and turned and tipped itself, so that it is not set down to the lattice once it lies
+        VoxelBody block = Slab(84, Ground + 30, 42, 3, 3, 3);
+        block.Orientation = Quaternion.CreateFromYawPitchRoll(0.5f, 0.2f, 0f);
+        block.Position += new Vector3(82f, Ground + 30f, 44f) - block.ToWorld(new Vector3(1.5f));
+        Put(yard, Ground + 45f, block);
+        yard.Settle();
+
+        Assert.Same(block, Assert.Single(yard.Landings).Body);
+
+        // It lies on the slope: a finger's breadth under its underside is the slope, and nowhere is it in it
+        List<Vector3> under = block.Underside(-Vector3.UnitY, fine: true);
+        Assert.Contains(under, point => slope.IsSolidAt(block.ToWorld(point) - Vector3.UnitY * 0.03f));
+        Assert.DoesNotContain(under, point => slope.IsSolidAt(block.ToWorld(point) - Vector3.UnitY * 0.01f));
+        Assert.True(Floor(block) > Ground + 0.5f, "it went through the slope to the ground");
+    }
+
+    [Fact]
+    public void APieceGoesOnDownWhenWhatItWasAboutToLandOnComesLooseItself()
+    {
+        using var yard = new Yard();
+
+        // A post with a piece lying on it; and seventy metres on, in ground of its own, a second post with a heavy top
+        for (int y = Ground; y < Ground + 3; y++) yard.World.SetBlock(48, y, 60, BlockRegistry.Stone);
+        for (int y = Ground; y < Ground + 3; y++) yard.World.SetBlock(120, y, 60, BlockRegistry.Stone);
+        for (int top = 0; top < 40; top++) yard.World.SetBlock(120 + top % 2, Ground + 3 + top / 4, 60 + top / 2 % 2, BlockRegistry.Stone);
+
+        VoxelBody onThePost = Lying(yard, Slab(47, Ground + 3, 59, 3, 2, 3));
+        yard.Settle();
+        Assert.Equal(Ground + 3f, Floor(onThePost), 4);
+
+        VoxelBody upper = Slab(47, Ground + 7, 59, 3, 2, 3);
+        LetGoJustOver(yard, upper);
+
+        // A frame as thin as the posts takes the two upper blocks of the near one, and the far
+        // one from under its top: so few blocks that looking at them is done in one go, however
+        // busy the machine is. What comes loose there has to be meshed first: for a few frames
+        // the piece on the near post still lies there, with the other on its way to it.
+        yard.MeshFrames = 3;
+        CameraPose pose = CameraPose.FromLook(new Vector3(8f, Ground + 1.8f, 60.5f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Photograph.Hole.Carve(yard, FrustumVolume.FromPose(pose, 0.012f, 0.02f, Near, 130f), preciseReach: 10f);
+        Assert.Empty(hole.Cut);
+        Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(48, Ground + 2, 60));
+        Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(120, Ground + 3, 60));
+        Assert.Equal(BlockRegistry.Stone, yard.World.GetBlock(120, Ground + 5, 60));
+
+        yard.Falling.CutOut(hole);
+
+        yard.Run(2);
+        Assert.False(yard.Falling.IsFalling(onThePost));
+        Assert.True(yard.Falling.IsFalling(upper));
+
+        yard.Settle();
+
+        // Both are down: the one on what is left of the post, and the other on it, not where it lay before
+        Assert.Equal(Ground + 1f, Floor(onThePost), 4);
+        Assert.Equal(Ground + 3f, Floor(upper), 4);
+        Assert.Contains(yard.All, body => body.Name == "loose");
+    }
+
+    [Fact]
+    public void WhatComesBackWhenACutIsUndoneIsThereForWhatIsStillFalling()
+    {
+        using var yard = new Yard();
+
+        VoxelBody flat = Slab(76, Ground, 42, 3, 1, 4);
+        yard.AddBody(flat);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { flat }, Array.Empty<VoxelBody>()), new[] { flat });
+        yard.Settle();
+
+        // A slab comes down over it from far above
+        VoxelBody slab = Slab(76, Ground + 45, 42, 4, 2, 4);
+        Put(yard, Ground + 46f, slab);
+        yard.Run(30);
+        Assert.True(yard.Falling.IsFalling(slab));
+
+        // Meanwhile a cut leaves so little of the flat piece that it goes
+        CameraPose pose = CameraPose.FromLook(new Vector3(60f, Ground + 0.5f, 44f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Cut(yard, FrustumVolume.FromPose(pose, 0.07f, 0.03f, Near, 40f));
+
+        for (int frame = 0; frame < 2000 && Floor(slab) > Ground + 4f; frame++) yard.Run(1);
+        Assert.DoesNotContain(flat, yard.All);
+        Assert.InRange(Floor(slab), Ground + 3f, Ground + 4f);
+
+        // Four metres over the ground, which is all it has below it, what the cut left is back
+        yard.Falling.Undo(hole);
+        Assert.Contains(flat, yard.All);
+
+        for (int frame = 0; frame < 600 && yard.Falling.IsFalling(slab); frame++) yard.Run(1);
+
+        // It lies on the two rows the cut left of the piece
+        Assert.Equal(Ground + 1f, Floor(slab), 4);
+    }
+
+    [Fact]
+    public void APieceThatFellIsWhereItCameDownForWhatFallsOnItLater()
+    {
+        using var yard = new Yard();
+
+        // A piece on a post ten blocks high, and somewhere else a piece that falls while it lies there
+        for (int y = Ground; y < Ground + 10; y++) yard.World.SetBlock(48, y, 60, BlockRegistry.Stone);
+
+        VoxelBody onThePost = Slab(47, Ground + 10, 59, 3, 2, 3);
+        yard.AddBody(onThePost);
+        yard.Falling.Placed(new Photograph.Placement(Quaternion.Identity, new[] { onThePost }, Array.Empty<VoxelBody>()), new[] { onThePost });
+
+        Put(yard, Ground + 19f, Slab(76, Ground + 18, 42, 4, 2, 4));
+        yard.Settle();
+        Assert.Equal(Ground + 10f, Floor(onThePost), 4);
+
+        // A frame takes all of the post but its lowest block: the piece comes down nine metres
+        CameraPose pose = CameraPose.FromLook(new Vector3(8f, Ground + 5.5f, 60.5f), Vector3.UnitX, Vector3.UnitY);
+        Photograph.Hole hole = Photograph.Hole.Carve(yard, FrustumVolume.FromPose(pose, 0.3f, 0.111f, Near, 60f), preciseReach: 10f);
+        Assert.Empty(hole.Cut);
+        Assert.Equal(BlockRegistry.Air, yard.World.GetBlock(48, Ground + 9, 60));
+        Assert.Equal(BlockRegistry.Stone, yard.World.GetBlock(48, Ground, 60));
+
+        yard.Falling.CutOut(hole);
+        yard.Settle();
+        Assert.Equal(Ground + 1f, Floor(onThePost), 4);
+
+        // What is let go of over it now lands on it there, not where it lay before and not on the ground
+        VoxelBody later = Slab(47, Ground + 30, 59, 3, 2, 3);
+        Put(yard, Ground + 31f, later);
+        yard.Settle();
+
+        Assert.Equal(Ground + 3f, Floor(later), 4);
+    }
 }

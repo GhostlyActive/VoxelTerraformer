@@ -16,9 +16,11 @@ internal readonly record struct Landing(VoxelBody Body, Vector3 At, float Width,
 /// world as a body of their own, a part of a piece becomes a piece of its own, and a print
 /// that touches nothing goes as it is. They fall straight down, turned as they are, until they
 /// lie on something, and from then on are pieces like any other: to stand on, to photograph,
-/// to cut again. What is smaller than a handful of blocks does not fall but crumbles: a frame
-/// leaves such bits by the dozen along its faces, and a body for each would be a hundred
-/// bodies after a few photographs.
+/// to cut again. What is smaller than a handful of blocks does not fall but crumbles, and so
+/// does what is too small to be seen falling from where the player stands: a frame leaves such
+/// bits by the dozen along its faces, and every one that becomes a body is drawn, felt for and
+/// photographed from then on. Left to fall, they are six bodies in ten after twenty deep
+/// prints, with three hundredths of a percent of all the voxels between them.
 ///
 /// The looking is spread over frames, and a loose part is meshed before it is taken out of
 /// where it stood: the tower that loses its top stands a moment longer and then lets go of it
@@ -48,15 +50,26 @@ internal sealed class Falling
     public const int FewestToFall = 8;
 
     /// <summary>
+    /// Metres from the eye for each metre a loose part has to measure, as a cube of its
+    /// voxels would, to fall: a palm's crown falls up to a hundred and fifty metres away, a
+    /// house up to four hundred, the top of a tower at any distance. Smaller than that for
+    /// where it is, a part is a dozen pixels at most and nobody sees it fall; it crumbles.
+    /// </summary>
+    public const float SeenFallingWithin = 40f;
+
+    /// <summary>
     /// Loose groups one cut lets fall at most, the largest of them; the others crumble. A
     /// print a kilometre deep can loosen hundreds of things, and every body in the world is
-    /// drawn and felt for in every frame from then on: two dozen a cut is what the world
-    /// takes, cut after cut.
+    /// drawn and felt for in every frame from then on: a dozen a cut is what the world takes,
+    /// cut after cut.
     /// </summary>
-    public const int MostToFall = 24;
+    public const int MostToFall = 12;
 
     /// <summary>Crumbs a part that crumbles is shown by at most: a large one is not worth a thousand</summary>
     private const int MostCrumbs = 12;
+
+    /// <summary>Metres from the eye up to which a part that crumbles is shown by crumbs at all</summary>
+    private const float CrumbsSeenWithin = 150f;
 
     /// <summary>
     /// A piece of up to this many voxels that is put down is looked at all over. A larger one,
@@ -73,12 +86,19 @@ internal sealed class Falling
     /// </summary>
     private const double LetGoMilliseconds = 1.5;
 
-    /// <summary>Metres a falling piece moves at most before it feels for the ground again: one cell of a cut block</summary>
-    private const float Step = SubVoxels.CellSize;
+    /// <summary>
+    /// How far ahead a falling piece looks for what it will come down on: the way it goes in
+    /// this many seconds, and at least this many metres. That far it falls without looking
+    /// again, unless something on its way changes. Looking all the way down at once would be
+    /// a tower's height for every point of its underside in one frame; feeling for the ground
+    /// at every hand's breadth of the way is most of a frame for as long as a dozen pieces
+    /// are in the air.
+    /// </summary>
+    private const float LookAheadSeconds = 0.25f;
+    private const float LeastAhead = 2f;
 
-    /// <summary>A very large piece feels with one point to a face rather than four, and in longer steps</summary>
+    /// <summary>A very large piece feels with one point to a face rather than four</summary>
     private const int FineUpTo = 24_000;
-    private const float LargeStep = 0.5f;
 
     /// <summary>Metres below a face at which what lies there counts as touched</summary>
     private const float Skin = 0.02f;
@@ -97,6 +117,16 @@ internal sealed class Falling
 
         /// <summary>Where its voxels can be in the world while it lies still; worked out when first asked for</summary>
         public (Vector3 Min, Vector3 Max)? Reach { get; set; }
+
+        /// <summary>What a piece coming down on it asks, for as long as it lies where it lies; made when first asked for</summary>
+        public BodyFeeler? Feeler { get; set; }
+
+        /// <summary>It was moved, turned or cut: what was worked out for where it lay is stale</summary>
+        public void Moved()
+        {
+            Reach = null;
+            Feeler = null;
+        }
     }
 
     /// <summary>A fall: the points of the underside around the body's position, the box they fill, and how it goes</summary>
@@ -107,6 +137,19 @@ internal sealed class Falling
         public required Vector3 High { get; init; }
         public float Speed { get; set; }
         public float Fallen { get; set; }
+
+        /// <summary>Metres it can go on falling before it has to look at what is below it again</summary>
+        public float Clear { get; set; }
+
+        /// <summary>At the end of those metres it lies on something; if not, that is only as far as it looked</summary>
+        public bool Meets { get; set; }
+
+        /// <summary>Something changed that may lie on its way down</summary>
+        public void LookAgain()
+        {
+            Clear = 0f;
+            Meets = false;
+        }
     }
 
     /// <summary>Where to look for loose parts: places in the world where something was cut, and voxels of pieces near them</summary>
@@ -114,6 +157,9 @@ internal sealed class Falling
     {
         public CellSet World { get; set; } = new();
         public Dictionary<VoxelBody, CellSet> Pieces { get; } = new();
+
+        /// <summary>The pieces the camera cut into: what it left of one may be too little to keep</summary>
+        public List<VoxelBody> Cut { get; } = new();
 
         /// <summary>The search, once it has begun, and what it found, once that is being made ready</summary>
         public Support? Search { get; set; }
@@ -132,6 +178,7 @@ internal sealed class Falling
         {
             World.UnionWith(other.World);
             foreach ((VoxelBody piece, CellSet voxels) in other.Pieces) Of(piece).UnionWith(voxels);
+            Cut.AddRange(other.Cut);
         }
     }
 
@@ -187,6 +234,10 @@ internal sealed class Falling
         _host = host;
         _ground = new WorldFeeler(host.World);
         _prepare = prepare;
+
+        // Whoever cuts into the ground, puts it back or loads it: what falls over it looks again.
+        // Not so when ground is let go of far from the player: what was seen there is still there.
+        host.World.ChunkDirty += (chunk, _, _, _) => LookAgainOver(chunk);
     }
 
     /// <summary>A part came loose and starts to fall, as the body it now is</summary>
@@ -197,6 +248,12 @@ internal sealed class Falling
 
     /// <summary>A voxel of something too small to fall crumbled: where it was, what it was made of, and how large it was</summary>
     public event Action<Vector3, byte, float>? Crumbled;
+
+    /// <summary>
+    /// Where the world is looked at from, which decides what is worth letting fall; set it
+    /// before every <see cref="Update"/>. With none, everything is as near as can be.
+    /// </summary>
+    public Vector3? Eye { get; set; }
 
     /// <summary>The pieces that obey gravity, lying or falling</summary>
     public int Count => _pieces.Count;
@@ -222,7 +279,7 @@ internal sealed class Falling
         Check check = Begin(hole);
 
         TakeIn(check, hole.TakeCutThrough());
-        Recut(hole.Cut);
+        Recut(hole.Cut, check);
         LookNear(check, hole.Volume, inside: false);
     }
 
@@ -241,7 +298,7 @@ internal sealed class Falling
         if (placement.Hole is { } hole)
         {
             TakeIn(check, hole.TakeCutThrough());
-            Recut(hole.Cut);
+            Recut(hole.Cut, check);
             LookNear(check, hole.Volume, inside: false);
         }
 
@@ -306,11 +363,14 @@ internal sealed class Falling
             (VoxelBody body, VoxelBody.KeptParts kept) = last.Parts[i];
             body.Restore(kept);
 
-            if (_pieces.TryGetValue(body, out Piece? piece)) piece.Reach = null;
+            if (_pieces.TryGetValue(body, out Piece? piece)) piece.Moved();
         }
 
         for (int i = last.World.Count - 1; i >= 0; i--)
             _host.World.Restore(last.World[i]);
+
+        // Pieces are back that were gone, and whole that were not: whatever else is in the air has them below it again
+        LookAgain();
     }
 
     /// <summary>
@@ -364,6 +424,7 @@ internal sealed class Falling
         if (before != null) _check.Take(before);
 
         _last = new Aftermath(cause, before);
+        LookAgain();
         return _check;
     }
 
@@ -377,14 +438,19 @@ internal sealed class Falling
                 _host.RemoveBody(part.Body);
     }
 
-    /// <summary>Something cut into these bodies or gave them back what it had cut: what was worked out for those that are pieces is stale</summary>
-    private void Recut(IReadOnlyList<VoxelBody> bodies)
+    /// <summary>
+    /// Something cut into these bodies or gave them back what it had cut: what was worked out
+    /// for those that are pieces is stale. After a cut, <paramref name="cutFor"/> is the check
+    /// that looks at how much it left of them.
+    /// </summary>
+    private void Recut(IReadOnlyList<VoxelBody> bodies, Check? cutFor = null)
     {
         foreach (VoxelBody body in bodies)
         {
             if (!_pieces.TryGetValue(body, out Piece? piece)) continue;
 
-            piece.Reach = null;
+            cutFor?.Cut.Add(body);
+            piece.Moved();
             if (piece.Drop is { } drop) piece.Drop = NewDrop(body, drop.Speed, drop.Fallen);
         }
     }
@@ -454,7 +520,7 @@ internal sealed class Falling
 
             if (!through) return;
 
-            check.Lift = MakeReady(check.Search.Loose);
+            check.Lift = MakeReady(check, check.Search.Loose);
         }
 
         if (!check.Lift.Meshed)
@@ -471,6 +537,9 @@ internal sealed class Falling
             LetGo(part);
             if (Stopwatch.GetElapsedTime(began).TotalMilliseconds >= LetGoMilliseconds) break;
         }
+
+        // What lay still came loose, or lost a part: whatever was in the air before looks again at what is below it
+        LookAgain();
 
         if (check.Lift.Waiting.Count == 0) _check = null;
     }
@@ -492,21 +561,29 @@ internal sealed class Falling
         return search;
     }
 
-    /// <summary>Loose groups as the bodies they will fall as; nothing is taken out of anything yet</summary>
-    private Lift MakeReady(IReadOnlyList<LooseGroup> loose)
+    /// <summary>
+    /// Loose groups as the bodies they will fall as, and what is to crumble instead; nothing
+    /// is taken out of anything yet
+    /// </summary>
+    private Lift MakeReady(Check check, IReadOnlyList<LooseGroup> loose)
     {
         var lift = new Lift();
 
-        // The largest fall: past the two dozen a cut is allowed, what is left crumbles like the bits
+        // The largest fall, of those large enough to be seen falling: past the dozen a cut is
+        // allowed, what is left crumbles like the bits
         List<(LooseGroup Group, int Voxels)> bySize = loose
             .Select(group => (group, (group.World?.Count ?? 0) + group.Pieces.Values.Sum(voxels => voxels.Count)))
             .OrderByDescending(group => group.Item2)
             .ToList();
 
+        int falling = 0;
+
         for (int i = 0; i < bySize.Count; i++)
         {
             LooseGroup group = bySize[i].Group;
-            bool crumbles = bySize[i].Voxels < FewestToFall || i >= MostToFall;
+            bool crumbles = falling >= MostToFall || bySize[i].Voxels < FewestAt(Nearest(group));
+
+            if (!crumbles) falling++;
 
             if (group.World is { } blocks)
             {
@@ -542,7 +619,59 @@ internal sealed class Falling
             }
         }
 
+        // What a cut left of a piece may be a few voxels that still lie on something: they hold,
+        // but they are no piece worth keeping, and go the way of the bits
+        foreach (VoxelBody piece in check.Cut)
+            if (!piece.IsEmpty && !piece.HoldsMoreThan(FewestToFall - 1))
+                lift.Waiting.Enqueue(new Part(piece, Crumbles: true));
+
         return lift;
+    }
+
+    /// <summary>The voxels a loose part needs to fall, so many metres from the eye</summary>
+    internal static int FewestAt(float metres)
+    {
+        float across = metres / SeenFallingWithin;
+        return Math.Max(FewestToFall, (int)MathF.Min(across * across * across, int.MaxValue / 2));
+    }
+
+    /// <summary>How far from the eye the nearest voxel of a loose group is; of a large part, the nearest middle of the cubes it lies in</summary>
+    private float Nearest(LooseGroup group)
+    {
+        if (Eye is not { } eye) return 0f;
+
+        float nearest = float.MaxValue;
+
+        if (group.World is { } blocks) nearest = Nearest(blocks, eye, at => at);
+        foreach ((VoxelBody piece, CellSet voxels) in group.Pieces)
+            nearest = MathF.Min(nearest, Nearest(voxels, eye, piece.ToWorld));
+
+        return nearest;
+    }
+
+    private static float Nearest(CellSet voxels, Vector3 eye, Func<Vector3, Vector3> toWorld)
+    {
+        // A part of a few hundred voxels is the one the answer decides about: it is measured
+        // voxel by voxel. A larger one only counts for less than it is from hundreds of metres
+        // off, where the thirty that the middle of a cube can be out by decide nothing.
+        const int exactUpTo = 512;
+        float nearest = float.MaxValue;
+
+        if (voxels.Count <= exactUpTo)
+        {
+            voxels.ForEach((x, y, z) => nearest = MathF.Min(nearest, Vector3.Distance(toWorld(new Vector3(x + 0.5f, y + 0.5f, z + 0.5f)), eye)));
+            return nearest;
+        }
+
+        const float half = CellSet.CubeSize * 0.5f;
+
+        foreach ((int x, int y, int z) in voxels.Cubes)
+        {
+            Vector3 middle = toWorld(new Vector3(x * CellSet.CubeSize + half, y * CellSet.CubeSize + half, z * CellSet.CubeSize + half));
+            nearest = MathF.Min(nearest, Vector3.Distance(middle, eye));
+        }
+
+        return nearest;
     }
 
     /// <summary>A loose part leaves where it stood, its body takes its place in the same frame, and it falls; or it crumbles</summary>
@@ -581,7 +710,7 @@ internal sealed class Falling
         else
         {
             last.Parts.Add((part.From!, part.From!.Clear(part.Voxels!)));
-            if (_pieces.TryGetValue(part.From, out Piece? from)) from.Reach = null;
+            if (_pieces.TryGetValue(part.From, out Piece? from)) from.Moved();
         }
 
         if (part.Body is not { } body) return;
@@ -610,16 +739,19 @@ internal sealed class Falling
             if (at++ % every != 0) return;
 
             var middle = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
+            Vector3 where = of?.ToWorld(middle) ?? middle;
 
-            if (of != null) Crumbled(of.ToWorld(middle), (byte)of.Get(x, y, z), of.VoxelScale);
-            else Crumbled(middle, (byte)_host.World.GetBlock(x, y, z), 1f);
+            // Too far off to be seen falling is too far off for crumbs to be seen
+            if (Eye is { } eye && Vector3.DistanceSquared(where, eye) > CrumbsSeenWithin * CrumbsSeenWithin) return;
+
+            Crumbled(where, (byte)(of?.Get(x, y, z) ?? _host.World.GetBlock(x, y, z)), of?.VoxelScale ?? 1f);
         });
     }
 
     private void Fall(Piece piece)
     {
         piece.Drop = NewDrop(piece.Body, speed: 0f, fallen: 0f);
-        piece.Reach = null;
+        piece.Moved();
         _inTheAir.Add(piece);
 
         CameLoose?.Invoke(piece.Body);
@@ -650,8 +782,9 @@ internal sealed class Falling
     private void Rest(Piece piece)
     {
         piece.Drop = null;
-        piece.Reach = null;
+        piece.Moved();
         _inTheAir.Remove(piece);
+        LookAgain();
     }
 
     /// <summary>The body is no piece of this class's any more, wherever it is</summary>
@@ -660,11 +793,39 @@ internal sealed class Falling
         if (!_pieces.Remove(body, out Piece? piece)) return;
 
         _inTheAir.Remove(piece);
+        LookAgain();
+    }
+
+    /// <summary>
+    /// The pieces that lie still are no longer what they were, or where: one came to rest, one
+    /// came loose, one was cut or taken away. Whatever is in the air looks again at what is
+    /// below it before it falls on.
+    /// </summary>
+    private void LookAgain()
+    {
+        foreach (Piece piece in _inTheAir) piece.Drop!.LookAgain();
+    }
+
+    /// <summary>The ground of a chunk is no longer what it was: what is in the air over it looks again</summary>
+    private void LookAgainOver(ChunkCoord chunk)
+    {
+        float west = chunk.X * Chunk.Size - 1f;
+        float north = chunk.Z * Chunk.Size - 1f;
+
+        foreach (Piece piece in _inTheAir)
+        {
+            Drop drop = piece.Drop!;
+            Vector3 low = piece.Body.Position + drop.Low;
+            Vector3 high = piece.Body.Position + drop.High;
+
+            if (high.X >= west && low.X <= west + Chunk.Size + 2f && high.Z >= north && low.Z <= north + Chunk.Size + 2f)
+                drop.LookAgain();
+        }
     }
 
     // --- Falling ---
 
-    private readonly List<Piece> _under = new();
+    private readonly List<BodyFeeler> _under = new();
 
     private void Advance(Piece piece, float dt, float gravity)
     {
@@ -677,36 +838,24 @@ internal sealed class Falling
         drop.Speed = MathF.Min(drop.Speed + gravity * dt, TopSpeed);
 
         float left = drop.Speed * dt;
-        float step = drop.Feelers.Length > FineUpTo ? LargeStep : Step;
-
-        PickUnder(piece, left);
-        _ground.LookAfresh();
 
         while (left > 0f)
         {
-            float move = MathF.Min(step, left);
-
-            if (Blocked(drop, body.Position - Vector3.UnitY * move))
+            if (drop.Clear <= 0f)
             {
-                // Somewhere on this stretch it meets something: halved until it lies on it
-                float free = 0f;
-                float met = move;
+                if (!drop.Meets) LookAhead(piece, MathF.Max(LeastAhead, drop.Speed * LookAheadSeconds));
 
-                for (int i = 0; i < 6; i++)
+                if (drop.Clear <= 0f)
                 {
-                    float middle = (free + met) * 0.5f;
-
-                    if (Blocked(drop, body.Position - Vector3.UnitY * middle)) met = middle;
-                    else free = middle;
+                    Land(piece);
+                    return;
                 }
-
-                body.Position -= Vector3.UnitY * free;
-                drop.Fallen += free;
-                Land(piece);
-                return;
             }
 
+            float move = MathF.Min(left, drop.Clear);
+
             body.Position -= Vector3.UnitY * move;
+            drop.Clear -= move;
             drop.Fallen += move;
             left -= move;
         }
@@ -718,7 +867,42 @@ internal sealed class Falling
         }
     }
 
-    /// <summary>The pieces lying still that a falling one can meet on the way down this frame</summary>
+    /// <summary>
+    /// How far the piece can fall from where it is before any point of its underside lies on
+    /// something, the ground or a piece that lies still, looked for over the next
+    /// <paramref name="stretch"/> metres of the way. Each point asks once how far below it
+    /// the first solid is, and no further down than the nearest one found so far.
+    /// </summary>
+    private void LookAhead(Piece piece, float stretch)
+    {
+        Drop drop = piece.Drop!;
+
+        PickUnder(piece, stretch);
+        _ground.LookAfresh();
+
+        Vector3 from = piece.Body.Position - Vector3.UnitY * Skin;
+        float nearest = float.PositiveInfinity;
+
+        foreach (Vector3 feeler in drop.Feelers)
+        {
+            Vector3 point = from + feeler;
+            float within = MathF.Min(nearest, stretch);
+            float below = _ground.SolidBelow(point, within);
+
+            foreach (BodyFeeler other in _under)
+                below = MathF.Min(below, other.SolidBelow(point, MathF.Min(below, within)));
+
+            if (below >= nearest) continue;
+
+            nearest = below;
+            if (nearest <= 0f) break;
+        }
+
+        drop.Meets = nearest <= stretch;
+        drop.Clear = drop.Meets ? nearest : stretch;
+    }
+
+    /// <summary>The pieces lying still that a falling one can meet on the next metres of its way down</summary>
     private void PickUnder(Piece falling, float travel)
     {
         Drop drop = falling.Drop!;
@@ -734,25 +918,8 @@ internal sealed class Falling
             (Vector3 min, Vector3 max) = other.Reach ??= other.Body.WorldReach();
 
             if (min.X <= high.X && max.X >= low.X && min.Y <= high.Y && max.Y >= low.Y && min.Z <= high.Z && max.Z >= low.Z)
-                _under.Add(other);
+                _under.Add(other.Feeler ??= new BodyFeeler(other.Body));
         }
-    }
-
-    /// <summary>With the body at a position, does anything of its underside lie on something or in it?</summary>
-    private bool Blocked(Drop drop, Vector3 position)
-    {
-        position.Y -= Skin;
-
-        foreach (Vector3 feeler in drop.Feelers)
-        {
-            Vector3 point = position + feeler;
-            if (_ground.SolidAt(point)) return true;
-
-            foreach (Piece other in _under)
-                if (other.Body.IsSolidAt(point)) return true;
-        }
-
-        return false;
     }
 
     private void Land(Piece piece)

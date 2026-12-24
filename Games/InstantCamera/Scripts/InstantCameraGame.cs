@@ -448,6 +448,7 @@ public sealed class InstantCameraGame : Game
         _sky.Update(dt);
 
         // Before the scene moves the player: what lands this frame is under their feet in it
+        _falling.Eye = _scene.Camera.Position;
         _falling.Update(dt, _settings.Gravity);
 
         // The big wheel takes whoever stands in a gondola round with it, before the scene moves them on the floor they stand on
