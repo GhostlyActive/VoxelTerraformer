@@ -236,6 +236,216 @@ public sealed partial class VoxelBody
     }
 
     /// <summary>
+    /// For a body that stands upright: how many voxels straight down from a point in its grid
+    /// the first solid lies, down to the cells of a cut voxel. 0 for a point in something
+    /// solid, infinity with nothing solid within <paramref name="reach"/> voxels. The way
+    /// down is one column of the grid, gone a voxel at a time, and a sub-chunk of nothing but
+    /// air in one step.
+    /// </summary>
+    internal float ColumnBelow(Vector3 local, float reach)
+    {
+        int x = (int)MathF.Floor(local.X);
+        int z = (int)MathF.Floor(local.Z);
+        if (x < 0 || z < 0 || x >= Size || z >= Size) return float.PositiveInfinity;
+
+        // Down to the voxel whose top is as far below as was asked, and no further
+        int first = (int)MathF.Floor(local.Y);
+        int lowest = Math.Max(0, (int)MathF.Ceiling(local.Y - reach) - 1);
+
+        for (int y = Math.Min(first, Size - 1); y >= lowest;)
+        {
+            int part = PartOf(x, y, z);
+            byte[]? blocks = _parts[part];
+
+            if (blocks == null && !BlockRegistry.IsSolid(_uniform[part]))
+            {
+                y = (y & ~ChunkMask) - 1;
+                continue;
+            }
+
+            if (!BlockRegistry.IsSolid(blocks == null ? _uniform[part] : blocks[InPart(x, y, z)]))
+            {
+                y--;
+                continue;
+            }
+
+            float surface = y + 1;
+
+            if (_shaped[part] > 0 && _refinements.TryGetValue(Index(x, y, z), out byte[]? field))
+            {
+                int cellX = Math.Min((int)((local.X - x) * SubVoxels.Divisions), SubVoxels.LowMask);
+                int cellZ = Math.Min((int)((local.Z - z) * SubVoxels.Divisions), SubVoxels.LowMask);
+
+                // In the voxel the point is in, from its own cell down; in one below, from the top
+                int cell = y == first ? Math.Min((int)((local.Y - y) * SubVoxels.Divisions), SubVoxels.LowMask) : SubVoxels.LowMask;
+                while (cell >= 0 && !SubVoxels.IsSolid(field, cellX, cell, cellZ)) cell--;
+
+                if (cell < 0)
+                {
+                    y--;
+                    continue;
+                }
+
+                surface = y + (cell + 1) * SubVoxels.CellSize;
+            }
+
+            float below = MathF.Max(0f, local.Y - surface);
+            return below <= reach ? below : float.PositiveInfinity;
+        }
+
+        return float.PositiveInfinity;
+    }
+
+    /// <summary>
+    /// The same for a body that is tilted, along <paramref name="down"/>, which is the world's
+    /// way down in the body's grid: the way runs at a slant through the voxels, and is gone
+    /// from one to the next, each where the way crosses into it, and in a cut voxel from cell
+    /// to cell. What it finds is where the way enters the first solid, however thin the
+    /// corner it meets.
+    /// </summary>
+    internal float SlantBelow(Vector3 local, Vector3 down, float reach)
+    {
+        // The stretch of the way that lies inside the grid at all
+        float enters = 0f;
+        float leaves = reach;
+
+        for (int axis = 0; axis < 3; axis++)
+        {
+            float from = Axis(local, axis);
+            float way = Axis(down, axis);
+
+            if (MathF.Abs(way) < Level)
+            {
+                if (from < 0f || from >= Size) return float.PositiveInfinity;
+                continue;
+            }
+
+            float one = -from / way;
+            float other = (Size - from) / way;
+
+            enters = MathF.Max(enters, MathF.Min(one, other));
+            leaves = MathF.Min(leaves, MathF.Max(one, other));
+        }
+
+        if (enters > leaves) return float.PositiveInfinity;
+
+        Vector3 start = local + down * enters;
+        int x = Math.Clamp((int)MathF.Floor(start.X), 0, Size - 1);
+        int y = Math.Clamp((int)MathF.Floor(start.Y), 0, Size - 1);
+        int z = Math.Clamp((int)MathF.Floor(start.Z), 0, Size - 1);
+
+        (int stepX, float nextX, float perX) = Crossing(local.X, down.X, x);
+        (int stepY, float nextY, float perY) = Crossing(local.Y, down.Y, y);
+        (int stepZ, float nextZ, float perZ) = Crossing(local.Z, down.Z, z);
+
+        float at = enters;
+
+        while (true)
+        {
+            float until = MathF.Min(MathF.Min(nextX, nextY), MathF.Min(nextZ, leaves));
+            int part = PartOf(x, y, z);
+            byte[]? blocks = _parts[part];
+
+            if (BlockRegistry.IsSolid(blocks == null ? _uniform[part] : blocks[InPart(x, y, z)]))
+            {
+                if (_shaped[part] == 0 || !_refinements.TryGetValue(Index(x, y, z), out byte[]? field)) return at;
+
+                Vector3 inVoxel = (local + down * at - new Vector3(x, y, z)) * SubVoxels.Divisions;
+                float cells = CellsAlong(field, inVoxel, down);
+
+                // A cell past the end of the way is as good as none
+                float met = at + cells * SubVoxels.CellSize;
+                if (cells >= 0f) return met <= reach ? met : float.PositiveInfinity;
+            }
+
+            if (until >= leaves) return float.PositiveInfinity;
+
+            at = until;
+
+            if (nextX <= nextY && nextX <= nextZ)
+            {
+                x += stepX;
+                nextX += perX;
+            }
+            else if (nextY <= nextZ)
+            {
+                y += stepY;
+                nextY += perY;
+            }
+            else
+            {
+                z += stepZ;
+                nextZ += perZ;
+            }
+
+            if (!InBounds(x, y, z)) return float.PositiveInfinity;
+        }
+    }
+
+    /// <summary>A way that runs this level along an axis never crosses from one voxel to the next on it</summary>
+    private const float Level = 1e-9f;
+
+    /// <summary>
+    /// How far along a way through a cut voxel its first solid cell lies, in cells, from a
+    /// point given in cells of that voxel; negative when the way leaves the voxel without
+    /// meeting one
+    /// </summary>
+    private static float CellsAlong(byte[] field, Vector3 from, Vector3 way)
+    {
+        int x = Math.Clamp((int)MathF.Floor(from.X), 0, SubVoxels.LowMask);
+        int y = Math.Clamp((int)MathF.Floor(from.Y), 0, SubVoxels.LowMask);
+        int z = Math.Clamp((int)MathF.Floor(from.Z), 0, SubVoxels.LowMask);
+
+        (int stepX, float nextX, float perX) = Crossing(from.X, way.X, x);
+        (int stepY, float nextY, float perY) = Crossing(from.Y, way.Y, y);
+        (int stepZ, float nextZ, float perZ) = Crossing(from.Z, way.Z, z);
+
+        float at = 0f;
+
+        while (true)
+        {
+            if (SubVoxels.IsSolid(field, x, y, z)) return at;
+
+            at = MathF.Min(MathF.Min(nextX, nextY), nextZ);
+
+            if (nextX <= nextY && nextX <= nextZ)
+            {
+                x += stepX;
+                nextX += perX;
+            }
+            else if (nextY <= nextZ)
+            {
+                y += stepY;
+                nextY += perY;
+            }
+            else
+            {
+                z += stepZ;
+                nextZ += perZ;
+            }
+
+            if ((uint)x > SubVoxels.LowMask || (uint)y > SubVoxels.LowMask || (uint)z > SubVoxels.LowMask) return -1f;
+        }
+    }
+
+    /// <summary>
+    /// Along one axis of a grid of unit cells: which way a way steps from cell to cell, how far
+    /// along the way its next crossing lies, counted from where the way began, and how far it
+    /// is from one crossing to the next
+    /// </summary>
+    private static (int Step, float Next, float Per) Crossing(float from, float way, int cell)
+    {
+        if (MathF.Abs(way) < Level) return (0, float.PositiveInfinity, float.PositiveInfinity);
+
+        return way > 0f ? (1, (cell + 1 - from) / way, 1f / way) : (-1, (cell - from) / way, -1f / way);
+    }
+
+    private static float Axis(Vector3 vector, int axis) => axis == 0 ? vector.X : axis == 1 ? vector.Y : vector.Z;
+
+    /// <summary>The middle of the grid, which is what <see cref="Position"/> says where it is</summary>
+    internal Vector3 GridCentre => _gridCenter;
+
+    /// <summary>
     /// The underside of the body as points to feel with what lies below it, in voxel
     /// coordinates: on every face of a solid voxel that looks the way <paramref name="down"/>
     /// points in the world and has no whole voxel of the body in front of it. A voxel that was

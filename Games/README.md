@@ -67,8 +67,11 @@ bodies that stand in it as one structure and finds what no longer leads to the b
 world, by faces, edges or corners, or through a piece it touches. Seed it where something was
 cut (`world.CarveInside` names the blocks its faces went through), call `Step` each frame until
 it is through, and what comes back loose leaves the world with `world.CopyOut` and `world.Clear`,
-or a body with `body.CopyOut` and `body.Clear`. `body.Underside` and a `WorldFeeler` are what a
-body feels the ground with on its way down. Instant Camera's `Falling` shows the whole of it.
+or a body with `body.CopyOut` and `body.Clear`. `body.Underside` gives the points a body feels
+the ground with on its way down. They ask how far below them the first solid lies,
+`worldFeeler.SolidBelow` for the world and `bodyFeeler.SolidBelow` for a body that lies still,
+once for a stretch of the way and not at every step of it. Instant Camera's `Falling` shows the
+whole of it.
 
 Dials: `Context.Tuning.AddSection("MY GAME", save)` puts the game's own values into the menu on
 **M**, next to the scene's; `Context.Store.Load<T>(key)` / `Save` keep them (or anything else,
